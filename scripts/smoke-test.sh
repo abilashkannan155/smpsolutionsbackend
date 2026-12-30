@@ -73,7 +73,7 @@ test -n "$token"
 request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated profile"
 
-enquiry="$(request POST http://127.0.0.1:5080/api/v1/enquiries" '{"name":"CI Smoke Test","email":"ci@example.test","phone":"9847158598","categorySlug":"insurance-services","preferredContactMethod":"phone","message":"Please contact me about the service.","consent":true}')"
+enquiry="$(request POST http://127.0.0.1:5080/api/v1/enquiries '{"name":"CI Smoke Test","email":"ci@example.test","phone":"9847158598","categorySlug":"insurance-services","preferredContactMethod":"phone","message":"Please contact me about the service.","consent":true}')"
 expect_status 201 "$(cat /tmp/smp-last-http-code)" "public enquiry"
 enquiry_id="$(printf '%s' "$enquiry" | jq -r '.enquiryId')"
 test -n "$enquiry_id"
