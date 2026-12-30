@@ -121,6 +121,39 @@ app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db)
     return Results.Ok(new { id = user.id, fullName = user.fullName, email = user.email, role = user.role, createdAt = user.CreatedAt, lastLoginAt = user.LastLoginAt, permissions });
 }).RequireAuthorization().WithTags("Authentication");
 
+app.MapPost("/api/v1/auth/change-password", async (ChangePasswordRequest request, ClaimsPrincipal principal, SmpDbContext db, PasswordHasher<AdminUser> hasher, CancellationToken ct) =>
+{
+    if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var userId))
+        return Results.Unauthorized();
+    if (string.IsNullOrWhiteSpace(request.CurrentPassword) || string.IsNullOrWhiteSpace(request.NewPassword) ||
+        request.NewPassword.Length < 12 || request.NewPassword.Length > 256 ||
+        !request.NewPassword.Any(char.IsUpper) || !request.NewPassword.Any(char.IsLower) ||
+        !request.NewPassword.Any(char.IsDigit))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["newPassword"] = ["Use 12–256 characters with at least one uppercase letter, one lowercase letter and one number."] });
+
+    var user = await db.AdminUsers.SingleOrDefaultAsync(x => x.Id == userId && x.IsActive, ct);
+    if (user is null) return Results.Unauthorized();
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword) == PasswordVerificationResult.Failed)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["currentPassword"] = ["The current password is incorrect."] });
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, request.NewPassword) != PasswordVerificationResult.Failed)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["newPassword"] = ["Choose a password you have not used for this account."] });
+
+    user.PasswordHash = hasher.HashPassword(user, request.NewPassword);
+    user.UpdatedAt = DateTimeOffset.UtcNow;
+    var revokedAt = DateTimeOffset.UtcNow;
+    await db.AuthSessions.Where(x => x.UserId == userId && x.RevokedAt == null)
+        .ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.RevokedAt, revokedAt)
+            .SetProperty(x => x.RevokeReason, "password_changed"), ct);
+    db.AuditLogs.Add(new AuditLog
+    {
+        ActorUserId = userId, Action = "admin_user.password_changed", EntityType = "admin_user",
+        EntityId = userId.ToString(), Details = "{}"
+    });
+    await db.SaveChangesAsync(ct);
+    return Results.Ok(new { message = "Password changed. Sign in again on all devices." });
+}).RequireAuthorization().WithTags("Authentication");
+
 app.MapGet("/api/v1/catalog/categories", async (SmpDbContext db) =>
     Results.Ok(await db.ServiceCategories.AsNoTracking().Where(x => x.IsPublished).OrderBy(x => x.SortOrder)
         .Select(x => new { x.Slug, name = new { en = x.NameEn, ml = x.NameMl }, summary = new { en = x.SummaryEn, ml = x.SummaryMl },
@@ -672,6 +705,7 @@ public static class Permissions
     public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
 }
 public sealed record LoginRequest(string Email,string Password);
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
 public sealed record CreateAdminUserRequest(string FullName,string Email,string Password,string Role);
 public sealed record SetUserStatusRequest(bool IsActive);
 public sealed record SubmitEnquiryRequest(string Name,string? Email,string Phone,string CategorySlug,string? ServiceSlug,string PreferredContactMethod,string Message,bool Consent);
