@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using System.IdentityModel.Tokens.Jwt;
+using System.Globalization;
 using System.Security.Claims;
 using System.Text;
 using Microsoft.IdentityModel.Tokens;
@@ -34,7 +35,8 @@ public static class AuthSessionEndpoints
                 new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
                 new(JwtRegisteredClaimNames.Email, user.Email),
                 new("name", user.FullName),
-                new("role", user.Role)
+                new("role", user.Role),
+                new("pwdv", user.PasswordChangedAt?.UtcTicks.ToString(CultureInfo.InvariantCulture) ?? "0")
             };
             claims.AddRange(permissions.Select(x => new Claim("permission", x)));
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
