@@ -18,6 +18,7 @@ if (Encoding.UTF8.GetByteCount(signingKey) < 32) throw new InvalidOperationExcep
 
 builder.Services.AddDbContext<SmpDbContext>(o => o.UseNpgsql(cs));
 builder.Services.AddScoped<PasswordHasher<AdminUser>>();
+builder.Services.AddScoped<AuthSessionService>();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
 {
     o.MapInboundClaims = false;
