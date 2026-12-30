@@ -347,7 +347,7 @@ app.MapGet("/api/v1/content/pages/{slug}", async (string slug, SmpDbContext db) 
 }).AllowAnonymous().WithTags("Public content");
 
 var adminSettings = app.MapGroup("/api/v1/admin/settings").RequireAuthorization(Permissions.ManageSettings).WithTags("Website settings");
-adminSettings.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.WebsiteSettings.AsNoTracking().OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson, x.UpdatedAt }).ToListAsync()));
+adminSettings.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.WebsiteSettings.AsNoTracking().OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson, x.IsPublic, x.UpdatedAt }).ToListAsync()));
 adminSettings.MapPut("/{key}", async (string key, SaveWebsiteSettingRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
 {
     if (!System.Text.RegularExpressions.Regex.IsMatch(key, "^[a-z][a-z0-9_.-]{1,79}$") ||
