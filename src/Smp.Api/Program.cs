@@ -70,7 +70,7 @@ app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db)
     if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var id)) return Results.Unauthorized();
     var user = await db.AdminUsers.AsNoTracking().Where(x => x.Id == id && x.IsActive)
         .Select(x => new { id = x.Id, fullName = x.FullName, email = x.Email, role = x.Role, x.CreatedAt, x.LastLoginAt }).SingleOrDefaultAsync();
-    return user is null ? Results.Unauthorized() : Results.Ok(new { user.Id, user.FullName, user.Email, user.Role, user.CreatedAt, user.LastLoginAt, permissions = Permissions.ForRole(user.Role) });
+    return user is null ? Results.Unauthorized() : Results.Ok(new { id = user.id, fullName = user.fullName, email = user.email, role = user.role, createdAt = user.CreatedAt, lastLoginAt = user.LastLoginAt, permissions = Permissions.ForRole(user.role) });
 }).RequireAuthorization().WithTags("Authentication");
 
 app.MapGet("/api/v1/catalog/categories", async (SmpDbContext db) =>
@@ -157,7 +157,6 @@ adminUsers.MapPatch("/{id:guid}/status", async (Guid id, SetUserStatusRequest re
     await db.SaveChangesAsync(); return Results.Ok(new { user.Id, status = user.IsActive ? "active" : "inactive" });
 });
 
-app.MapPost("/api/v1/admin/bootstrap", () => Results.NotFound()).AllowAnonymous(); // Bootstrap is performed only from environment configuration during startup.
 await BootstrapAsync(app);
 app.Run();
 
@@ -209,14 +208,40 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
     public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     protected override void OnModelCreating(ModelBuilder b)
     {
-        b.Entity<AdminUser>().ToTable("admin_users").HasIndex(x=>x.Email).IsUnique();
-        b.Entity<AdminUser>().Property(x=>x.Email).HasMaxLength(254); b.Entity<AdminUser>().Property(x=>x.FullName).HasMaxLength(120);
-        b.Entity<ServiceCategory>().ToTable("service_categories").HasIndex(x=>x.Slug).IsUnique();
-        b.Entity<ServiceOffering>().ToTable("service_offerings").HasIndex(x=>new{x.CategoryId,x.Slug}).IsUnique();
-        b.Entity<ServiceOffering>().HasOne(x=>x.Category).WithMany(x=>x.Services).HasForeignKey(x=>x.CategoryId).OnDelete(DeleteBehavior.Cascade);
-        b.Entity<Enquiry>().ToTable("enquiries").HasIndex(x=>new{x.Status,x.CreatedAt});
-        b.Entity<AuditLog>().ToTable("audit_logs").HasIndex(x=>x.CreatedAt);
-        b.Entity<AuditLog>().Property(x=>x.Details).HasColumnType("jsonb");
+        var u = b.Entity<AdminUser>(); u.ToTable("admin_users"); u.HasKey(x => x.Id); u.HasIndex(x => x.Email).IsUnique();
+        u.Property(x => x.Id).HasColumnName("id"); u.Property(x => x.Email).HasColumnName("email").HasMaxLength(254);
+        u.Property(x => x.FullName).HasColumnName("full_name").HasMaxLength(120); u.Property(x => x.PasswordHash).HasColumnName("password_hash");
+        u.Property(x => x.Role).HasColumnName("role").HasMaxLength(40); u.Property(x => x.IsActive).HasColumnName("is_active");
+        u.Property(x => x.CreatedAt).HasColumnName("created_at"); u.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        u.Property(x => x.LastLoginAt).HasColumnName("last_login_at");
+
+        var c = b.Entity<ServiceCategory>(); c.ToTable("service_categories"); c.HasKey(x => x.Id); c.HasIndex(x => x.Slug).IsUnique();
+        c.Property(x => x.Id).HasColumnName("id"); c.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(100);
+        c.Property(x => x.NameEn).HasColumnName("name_en").HasMaxLength(160); c.Property(x => x.NameMl).HasColumnName("name_ml").HasMaxLength(160);
+        c.Property(x => x.SummaryEn).HasColumnName("summary_en").HasMaxLength(1000); c.Property(x => x.SummaryMl).HasColumnName("summary_ml").HasMaxLength(1000);
+        c.Property(x => x.IsPublished).HasColumnName("is_published"); c.Property(x => x.SortOrder).HasColumnName("sort_order");
+
+        var s = b.Entity<ServiceOffering>(); s.ToTable("service_offerings"); s.HasKey(x => x.Id); s.HasIndex(x => new { x.CategoryId, x.Slug }).IsUnique();
+        s.Property(x => x.Id).HasColumnName("id"); s.Property(x => x.CategoryId).HasColumnName("category_id");
+        s.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(100); s.Property(x => x.NameEn).HasColumnName("name_en").HasMaxLength(160);
+        s.Property(x => x.NameMl).HasColumnName("name_ml").HasMaxLength(160); s.Property(x => x.IsPublished).HasColumnName("is_published");
+        s.Property(x => x.SortOrder).HasColumnName("sort_order");
+        s.HasOne(x => x.Category).WithMany(x => x.Services).HasForeignKey(x => x.CategoryId).OnDelete(DeleteBehavior.Cascade);
+
+        var e = b.Entity<Enquiry>(); e.ToTable("enquiries"); e.HasKey(x => x.Id); e.HasIndex(x => new { x.Status, x.CreatedAt });
+        e.Property(x => x.Id).HasColumnName("id"); e.Property(x => x.Name).HasColumnName("name").HasMaxLength(100);
+        e.Property(x => x.Email).HasColumnName("email").HasMaxLength(254); e.Property(x => x.Phone).HasColumnName("phone").HasMaxLength(32);
+        e.Property(x => x.CategoryId).HasColumnName("category_id"); e.Property(x => x.ServiceId).HasColumnName("service_id");
+        e.Property(x => x.PreferredContactMethod).HasColumnName("preferred_contact_method").HasMaxLength(20);
+        e.Property(x => x.Message).HasColumnName("message").HasMaxLength(1000); e.Property(x => x.Status).HasColumnName("status").HasMaxLength(40);
+        e.Property(x => x.ConsentAt).HasColumnName("consent_at"); e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        e.Property(x => x.UpdatedAt).HasColumnName("updated_at"); e.Property(x => x.InternalNotes).HasColumnName("internal_notes").HasMaxLength(4000);
+
+        var a = b.Entity<AuditLog>(); a.ToTable("audit_logs"); a.HasKey(x => x.Id); a.HasIndex(x => x.CreatedAt);
+        a.Property(x => x.Id).HasColumnName("id"); a.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
+        a.Property(x => x.Action).HasColumnName("action").HasMaxLength(100); a.Property(x => x.EntityType).HasColumnName("entity_type").HasMaxLength(100);
+        a.Property(x => x.EntityId).HasColumnName("entity_id").HasMaxLength(100); a.Property(x => x.Details).HasColumnName("details").HasColumnType("jsonb");
+        a.Property(x => x.CreatedAt).HasColumnName("created_at");
     }
 }
 public sealed class AdminUser { public Guid Id {get;set;}=Guid.NewGuid(); public required string Email {get;set;} public required string FullName {get;set;} public required string PasswordHash {get;set;} public string Role {get;set;}="content_editor"; public bool IsActive {get;set;}=true; public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset? LastLoginAt {get;set;} }
