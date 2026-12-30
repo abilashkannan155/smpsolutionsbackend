@@ -15,6 +15,13 @@ export BootstrapAdmin__Password="Ci-Only-Strong-Password-123!"
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/001_initial.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/002_content_and_settings.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/003_role_permissions.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/004_auth_sessions.sql
+
+# Verify the additive session schema is installed and indexed before API tests.
+session_table_count="$(psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'auth_sessions';")"
+test "$session_table_count" -eq 1
+session_index_count="$(psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -Atc "SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'auth_sessions';")"
+test "$session_index_count" -ge 3
 
 dotnet run --configuration Release --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
 api_pid=$!
