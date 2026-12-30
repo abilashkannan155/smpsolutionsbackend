@@ -168,7 +168,7 @@ expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token inval
 new_password="${BootstrapAdmin__Password}-Changed-456A"
 password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
-request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
 new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
