@@ -257,7 +257,7 @@ adminUsers.MapPatch("/{id:guid}/role", async (Guid id, SetUserRoleRequest reques
     var previous = user.Role; user.Role = request.Role; user.UpdatedAt = DateTimeOffset.UtcNow;
     AddAudit(db, principal, "admin_user.role_changed", "admin_user", id.ToString(), new { from = previous, to = user.Role }); await db.SaveChangesAsync();
     return Results.Ok(new { user.Id, user.Role, permissions = Permissions.ForRole(user.Role) });
-});
+}).RequireAuthorization(Permissions.ManageRoles);
 app.MapGet("/api/v1/admin/audit-logs", async (string? action, string? entityType, int? page, int? pageSize, SmpDbContext db) =>
 {
     var q = db.AuditLogs.AsNoTracking().AsQueryable();
