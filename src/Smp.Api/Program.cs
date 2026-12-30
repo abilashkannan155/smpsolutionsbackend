@@ -274,7 +274,7 @@ static async Task SeedCatalogAsync(SmpDbContext db)
             db.ServiceOfferings.Add(new ServiceOffering
             {
                 CategoryId = categoryId, Slug = item.slug, NameEn = item.en, NameMl = item.ml,
-                SortOrder = Array.FindIndex(offerings, x => x.category == item.category && x.slug == item.slug) + 1,
+                SortOrder = offerings.Take(Array.FindIndex(offerings, x => x.category == item.category && x.slug == item.slug)).Count(x => x.category == item.category) + 1,
                 IsPublished = true
             });
     }
