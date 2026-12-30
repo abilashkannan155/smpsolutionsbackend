@@ -93,3 +93,31 @@ expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
 echo "API startup and request log:"
 cat /tmp/smp-api.log
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
+# Category, service, role and audit administration workflows.
+roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
+test "$(printf '%s' "$roles" | jq 'length')" -eq 3
+
+category_list="$(request GET http://127.0.0.1:5080/api/v1/admin/categories/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin category list"
+test "$(printf '%s' "$category_list" | jq 'length')" -eq 10
+
+new_category="$(request POST http://127.0.0.1:5080/api/v1/admin/categories/ '{"slug":"ci-test-category","nameEn":"CI Test Category","nameMl":"സിഐ പരീക്ഷണ വിഭാഗം","summaryEn":"Created by automated integration tests.","summaryMl":"ഓട്ടോമേറ്റഡ് പരിശോധനയ്ക്കായി സൃഷ്ടിച്ചത്.","isPublished":true,"sortOrder":999}' "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "category create"
+category_id="$(printf '%s' "$new_category" | jq -r '.id')"
+test -n "$category_id"
+
+new_service="$(request POST http://127.0.0.1:5080/api/v1/admin/services/ "{\"categoryId\":\"$category_id\",\"slug\":\"ci-test-service\",\"nameEn\":\"CI Test Service\",\"nameMl\":\"സിഐ പരീക്ഷണ സേവനം\",\"isPublished\":true,\"sortOrder\":1}" "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "service create"
+service_id="$(printf '%s' "$new_service" | jq -r '.id')"
+test -n "$service_id"
+
+updated_category="$(request PUT "http://127.0.0.1:5080/api/v1/admin/categories/$category_id" '{"slug":"ci-test-category","nameEn":"CI Test Category Updated","nameMl":"സിഐ പരീക്ഷണ വിഭാഗം പുതുക്കി","summaryEn":"Updated by automated integration tests.","summaryMl":"ഓട്ടോമേറ്റഡ് പരിശോധനയിലൂടെ പുതുക്കിയത്.","isPublished":true,"sortOrder":998}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "category update"
+
+audit="$(request GET "http://127.0.0.1:5080/api/v1/admin/audit-logs?action=category.created" "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "audit log list"
+test "$(printf '%s' "$audit" | jq '.total')" -ge 1
+
+request GET http://127.0.0.1:5080/api/v1/admin/categories/ >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous category denial"
