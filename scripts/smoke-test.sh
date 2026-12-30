@@ -16,7 +16,7 @@ psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_S
 
 dotnet run --configuration Release --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
 api_pid=$!
-cleanup() { kill "$api_pid" 2>/dev/null || true; }
+cleanup() { kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true; }
 trap cleanup EXIT
 
 for attempt in $(seq 1 40); do
@@ -24,7 +24,11 @@ for attempt in $(seq 1 40); do
   if ! kill -0 "$api_pid" 2>/dev/null; then cat /tmp/smp-api.log; exit 1; fi
   sleep 2
 done
-curl --fail --silent http://127.0.0.1:5080/health/ready >/dev/null
+if ! curl --fail --silent http://127.0.0.1:5080/health/ready >/dev/null; then
+  echo "API readiness failed. Application log:"
+  cat /tmp/smp-api.log
+  exit 1
+fi
 
 catalogue=$(curl --fail --silent http://127.0.0.1:5080/api/v1/catalog/categories)
 category_count=$(printf '%s' "$catalogue" | jq 'length')
@@ -53,4 +57,6 @@ curl --fail --silent -X PATCH -H 'Content-Type: application/json' -H "Authorizat
 unauthorized_code=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:5080/api/v1/admin/enquiries)
 test "$unauthorized_code" = "401"
 
+echo "API startup and request log:"
+cat /tmp/smp-api.log
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
