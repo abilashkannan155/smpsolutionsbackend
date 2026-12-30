@@ -334,6 +334,7 @@ static async Task BootstrapAsync(WebApplication app)
     if (await db.Database.CanConnectAsync())
     {
         await SeedCatalogAsync(db);
+        await SeedRolePermissionsAsync(db);
         var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
         var email = config["BootstrapAdmin:Email"]?.Trim().ToLowerInvariant();
         var password = config["BootstrapAdmin:Password"];
@@ -345,6 +346,15 @@ static async Task BootstrapAsync(WebApplication app)
             db.AdminUsers.Add(admin); await db.SaveChangesAsync();
         }
     }
+}
+static async Task SeedRolePermissionsAsync(SmpDbContext db)
+{
+    foreach (var role in Permissions.Roles)
+    {
+        if (await db.RolePermissions.AnyAsync(x => x.Role == role)) continue;
+        db.RolePermissions.AddRange(Permissions.ForRole(role).Select(permission => new RolePermission { Role = role, Permission = permission }));
+    }
+    await db.SaveChangesAsync();
 }
 static async Task SeedCatalogAsync(SmpDbContext db)
 {
@@ -428,7 +438,7 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
 {
     public DbSet<AdminUser> AdminUsers => Set<AdminUser>(); public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
-    public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>();
+    public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>(); public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         var u = b.Entity<AdminUser>(); u.ToTable("admin_users"); u.HasKey(x => x.Id); u.HasIndex(x => x.Email).IsUnique();
@@ -464,6 +474,7 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
         cp.Property(x => x.Id).HasColumnName("id"); cp.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(100);
         cp.Property(x => x.Title).HasColumnName("title").HasMaxLength(180); cp.Property(x => x.ContentJson).HasColumnName("content_json").HasColumnType("jsonb");
         cp.Property(x => x.IsPublished).HasColumnName("is_published"); cp.Property(x => x.CreatedAt).HasColumnName("created_at"); cp.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        var rp = b.Entity<RolePermission>(); rp.ToTable("role_permissions"); rp.HasKey(x => new { x.Role, x.Permission }); rp.Property(x => x.Role).HasColumnName("role").HasMaxLength(40); rp.Property(x => x.Permission).HasColumnName("permission").HasMaxLength(100);
         var ws = b.Entity<WebsiteSetting>(); ws.ToTable("website_settings"); ws.HasKey(x => x.Key);
         ws.Property(x => x.Key).HasColumnName("key").HasMaxLength(80); ws.Property(x => x.ValueJson).HasColumnName("value_json").HasColumnType("jsonb");
         ws.Property(x => x.IsPublic).HasColumnName("is_public"); ws.Property(x => x.UpdatedAt).HasColumnName("updated_at");
@@ -482,11 +493,13 @@ public static class EnquiryStatuses { public static readonly string[] All=["new"
 public sealed class Enquiry { public Guid Id {get;set;}=Guid.NewGuid(); public required string Name {get;set;} public string? Email {get;set;} public required string Phone {get;set;} public Guid CategoryId {get;set;} public Guid? ServiceId {get;set;} public required string PreferredContactMethod {get;set;} public required string Message {get;set;} public string Status {get;set;}="new"; public DateTimeOffset ConsentAt {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public string? InternalNotes {get;set;} }
 public sealed class AuditLog { public Guid Id {get;set;}=Guid.NewGuid(); public Guid? ActorUserId {get;set;} public required string Action {get;set;} public required string EntityType {get;set;} public required string EntityId {get;set;} public string? Details {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; }
 public sealed class ContentPage { public Guid Id {get;set;}=Guid.NewGuid(); public required string Slug {get;set;} public required string Title {get;set;} public required string ContentJson {get;set;} public bool IsPublished {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
+public sealed class RolePermission { public required string Role {get;set;} public required string Permission {get;set;} }
 public sealed class WebsiteSetting { public required string Key {get;set;} public required string ValueJson {get;set;} public bool IsPublic {get;set;} public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
 public static class Permissions
 {
     public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management", ManageSettings="manage_website_settings", ViewAuditLogs="view_audit_logs";
     public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent,ManageSettings,ViewAuditLogs];
+    public static readonly string[] Roles=["super_admin","admin","content_editor"];
     public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent,ViewAuditLogs], "content_editor"=>[ViewContent], _=>[] };
     public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
 }
@@ -499,5 +512,6 @@ public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
 public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
 public sealed record SetUserRoleRequest(string Role);
+public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
 public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
