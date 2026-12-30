@@ -227,6 +227,14 @@ gallery_private="$(request GET http://127.0.0.1:5080/api/v1/gallery)"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "private gallery public endpoint"
 test "$(printf '%s' "$gallery_private" | jq -r '.itemsJson | fromjson | length')" -eq 0
 
+# Translation management persistence and public exposure.
+translation_payload='{"en":{"site.title":"SMP Solutions & Retreats"},"ml":{"site.title":"എസ്.എം.പി സൊല്യൂഷൻസ്"}}'
+translation_saved="$(request PUT http://127.0.0.1:5080/api/v1/admin/translations/ "{\"valueJson\":$(printf '%s' "$translation_payload" | jq -Rs .),\"isPublic\":true}" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "translation save"
+translation_loaded="$(request GET http://127.0.0.1:5080/api/v1/admin/translations/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "translation admin read"
+test "$(printf '%s' "$translation_loaded" | jq -r '.valueJson | fromjson | .en["site.title"]')" = "SMP Solutions & Retreats"
+
 # Password change must revoke refresh sessions and invalidate already-issued access tokens.
 new_password="${BootstrapAdmin__Password}-Changed-456A"
 password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
