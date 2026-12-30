@@ -123,18 +123,6 @@ expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
 
 echo "API startup and request log:"
 cat /tmp/smp-api.log
-# Password change must revoke refresh sessions and invalidate already-issued access tokens.
-new_password="${BootstrapAdmin__Password}-Changed-456A"
-password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
-request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
-expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
-new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
-new_token="$(printf '%s' "$new_login" | jq -r '.accessToken')"
-test -n "$new_token"
-request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "new access token accepted after password change"
 
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
 
@@ -175,6 +163,20 @@ request PATCH "http://127.0.0.1:5080/api/v1/admin/users/$editor_id/status" '{"is
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor deactivation"
 request GET http://127.0.0.1:5080/api/v1/auth/me "" "$editor_new_token" >/dev/null
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token invalidation"
+
+# Password change must revoke refresh sessions and invalidate already-issued access tokens.
+# Password change must revoke refresh sessions and invalidate already-issued access tokens.
+new_password="${BootstrapAdmin__Password}-Changed-456A"
+password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$new_token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
+new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
+new_token="$(printf '%s' "$new_login" | jq -r '.accessToken')"
+test -n "$new_token"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "new access token accepted after password change"
 
 
 forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
