@@ -268,7 +268,7 @@ app.MapGet("/api/v1/admin/audit-logs", async (string? action, string? entityType
     var p = Math.Max(1, page ?? 1); var size = Math.Clamp(pageSize ?? 25, 1, 100); var total = await q.CountAsync();
     var rows = await q.OrderByDescending(x => x.CreatedAt).Skip((p - 1) * size).Take(size).Select(x => new { x.Id, x.ActorUserId, x.Action, x.EntityType, x.EntityId, x.Details, x.CreatedAt }).ToListAsync();
     return Results.Ok(new { items = rows, page = p, pageSize = size, total });
-}).RequireAuthorization(Permissions.ManageRoles).WithTags("Audit administration");
+}).RequireAuthorization(Permissions.ViewAuditLogs).WithTags("Audit administration");
 
 
 var adminContent = app.MapGroup("/api/v1/admin/content/pages").RequireAuthorization(Permissions.ViewContent).WithTags("Content management");
@@ -485,9 +485,9 @@ public sealed class ContentPage { public Guid Id {get;set;}=Guid.NewGuid(); publ
 public sealed class WebsiteSetting { public required string Key {get;set;} public required string ValueJson {get;set;} public bool IsPublic {get;set;} public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
 public static class Permissions
 {
-    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management", ManageSettings="manage_website_settings";
-    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent,ManageSettings];
-    public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent], "content_editor"=>[ViewContent], _=>[] };
+    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management", ManageSettings="manage_website_settings", ViewAuditLogs="view_audit_logs";
+    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent,ManageSettings,ViewAuditLogs];
+    public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent,ViewAuditLogs], "content_editor"=>[ViewContent], _=>[] };
     public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
 }
 public sealed record LoginRequest(string Email,string Password);
