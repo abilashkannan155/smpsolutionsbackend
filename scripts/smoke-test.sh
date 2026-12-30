@@ -128,6 +128,13 @@ editor_new_token="$(printf '%s' "$editor_relogin" | jq -r '.accessToken')"
 request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_new_token" >/dev/null
 expect_status 403 "$(cat /tmp/smp-last-http-code)" "revoked permission denied after relogin"
 
+editor_id="$(printf '%s' "$created_editor" | jq -r '.id')"
+request PATCH "http://127.0.0.1:5080/api/v1/admin/users/$editor_id/status" '{"isActive":false}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor deactivation"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$editor_new_token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token invalidation"
+
+
 forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
 expect_status 400 "$(cat /tmp/smp-last-http-code)" "restricted role permission denial"
 
