@@ -222,6 +222,63 @@ static async Task SeedCatalogAsync(SmpDbContext db)
         if (!await db.ServiceCategories.AnyAsync(c => c.Slug == x.slug))
             db.ServiceCategories.Add(new ServiceCategory { Slug=x.slug, NameEn=x.en, NameMl=x.ml, SummaryEn=x.summaryEn, SummaryMl=x.summaryMl, SortOrder=Array.IndexOf(rows,x)+1, IsPublished=true });
     await db.SaveChangesAsync();
+
+    var offerings = new (string category, string slug, string en, string ml)[]
+    {
+        ("insurance-services","health-insurance","Health Insurance","ആരോഗ്യ ഇൻഷുറൻസ്"),
+        ("insurance-services","life-insurance","Life Insurance","ലൈഫ് ഇൻഷുറൻസ്"),
+        ("insurance-services","general-insurance","General Insurance","ജനറൽ ഇൻഷുറൻസ്"),
+        ("insurance-services","vehicle-insurance","Vehicle Insurance","വാഹന ഇൻഷുറൻസ്"),
+        ("banking-financial-services","micro-atm","Micro ATM","മൈക്രോ എടിഎം"),
+        ("banking-financial-services","aeps-withdrawal","AEPS Withdrawal","AEPS പണം പിൻവലിക്കൽ"),
+        ("banking-financial-services","aadhaar-pay","Aadhaar Pay","ആധാർ പേ"),
+        ("banking-financial-services","money-transfer","Money Transfer","പണ കൈമാറ്റം"),
+        ("telecom-recharge-services","mobile-recharge","Mobile Recharge","മൊബൈൽ റീചാർജ്"),
+        ("telecom-recharge-services","dth-recharge","DTH Recharge","DTH റീചാർജ്"),
+        ("telecom-recharge-services","new-sim-activation","New SIM Activation","പുതിയ സിം ആക്ടിവേഷൻ"),
+        ("telecom-recharge-services","mnp-services","MNP Services","MNP സേവനങ്ങൾ"),
+        ("telecom-recharge-services","qr-code-activation","QR Code Activation","QR കോഡ് ആക്ടിവേഷൻ"),
+        ("digital-online-services","printing-services","Printing Services","പ്രിന്റിംഗ് സേവനങ്ങൾ"),
+        ("digital-online-services","online-services","Online Services","ഓൺലൈൻ സേവനങ്ങൾ"),
+        ("travel-ticket-booking","air-ticket-booking","Air Ticket Booking","വിമാന ടിക്കറ്റ് ബുക്കിംഗ്"),
+        ("travel-ticket-booking","bus-ticket-booking","Bus Ticket Booking","ബസ് ടിക്കറ്റ് ബുക്കിംഗ്"),
+        ("travel-ticket-booking","train-ticket-booking","Train Ticket Booking","ട്രെയിൻ ടിക്കറ്റ് ബുക്കിംഗ്"),
+        ("hospitality-accommodation","resorts","Resorts","റിസോർട്ടുകൾ"),
+        ("hospitality-accommodation","homestays","Homestays","ഹോംസ്റ്റേകൾ"),
+        ("hospitality-accommodation","houseboats","Houseboats","ഹൗസ്‌ബോട്ടുകൾ"),
+        ("hospitality-accommodation","tree-houses","Tree Houses","ട്രീ ഹൗസുകൾ"),
+        ("hospitality-accommodation","villas","Villas","വില്ലകൾ"),
+        ("hospitality-accommodation","room-bookings","Room Bookings","മുറി ബുക്കിംഗ്"),
+        ("photography-event-management","photography","Photography","ഫോട്ടോഗ്രഫി"),
+        ("photography-event-management","videography","Videography","വീഡിയോഗ്രഫി"),
+        ("photography-event-management","event-management","Event Management","ഇവന്റ് മാനേജ്മെന്റ്"),
+        ("photography-event-management","live-streaming","Live Streaming","ലൈവ് സ്ട്രീമിംഗ്"),
+        ("technical-engineering-services","survey-services","Survey Services","സർവേ സേവനങ്ങൾ"),
+        ("technical-engineering-services","installation-services","Installation Services","ഇൻസ്റ്റാളേഷൻ സേവനങ്ങൾ"),
+        ("technical-engineering-services","device-settings-configuration","Device Settings & Configuration","ഉപകരണ ക്രമീകരണവും കോൺഫിഗറേഷനും"),
+        ("technical-engineering-services","engine-overhauling","Engine Overhauling","എൻജിൻ ഓവർഹാളിംഗ്"),
+        ("technical-engineering-services","engine-rebuilding","Engine Rebuilding","എൻജിൻ റീബിൽഡിംഗ്"),
+        ("transportation-tourism","tourist-bus-services","Tourist Bus Services","ടൂറിസ്റ്റ് ബസ് സേവനങ്ങൾ"),
+        ("transportation-tourism","taxi-services","Taxi Services","ടാക്സി സേവനങ്ങൾ"),
+        ("transportation-tourism","tour-guide-services","Tour Guide Services","ടൂർ ഗൈഡ് സേവനങ്ങൾ"),
+        ("brokerage-other-services","brokerage-services","Brokerage Services","ബ്രോക്കറേജ് സേവനങ്ങൾ"),
+        ("brokerage-other-services","additional-online-services","Additional Online Services","അധിക ഓൺലൈൻ സേവനങ്ങൾ"),
+        ("brokerage-other-services","additional-offline-services","Additional Offline Services","അധിക ഓഫ്‌ലൈൻ സേവനങ്ങൾ")
+    };
+    var categories = await db.ServiceCategories.ToDictionaryAsync(x => x.Slug, x => x.Id);
+    var existing = await db.ServiceOfferings.Select(x => new { x.CategoryId, x.Slug }).ToListAsync();
+    foreach (var item in offerings)
+    {
+        var categoryId = categories[item.category];
+        if (!existing.Any(x => x.CategoryId == categoryId && x.Slug == item.slug))
+            db.ServiceOfferings.Add(new ServiceOffering
+            {
+                CategoryId = categoryId, Slug = item.slug, NameEn = item.en, NameMl = item.ml,
+                SortOrder = Array.FindIndex(offerings, x => x.category == item.category && x.slug == item.slug) + 1,
+                IsPublished = true
+            });
+    }
+    await db.SaveChangesAsync();
 }
 
 public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbContext(options)
