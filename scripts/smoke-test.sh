@@ -17,6 +17,8 @@ psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_S
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/002_content_and_settings.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/003_role_permissions.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/004_auth_sessions.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/005_gallery_permission.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/006_password_version.sql
 
 # Verify the additive session schema is installed and indexed before API tests.
 session_table_count="$(psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'auth_sessions';")"
@@ -121,6 +123,19 @@ expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
 
 echo "API startup and request log:"
 cat /tmp/smp-api.log
+# Password change must revoke refresh sessions and invalidate already-issued access tokens.
+new_password="${BootstrapAdmin__Password}-Changed-456A"
+password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
+new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
+new_token="$(printf '%s' "$new_login" | jq -r '.accessToken')"
+test -n "$new_token"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "new access token accepted after password change"
+
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
 
 # Category, service, role and audit administration workflows.
