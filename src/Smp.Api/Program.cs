@@ -34,8 +34,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             var rawId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub);
             if (!Guid.TryParse(rawId, out var userId)) { context.Fail("Invalid subject."); return; }
             var db = context.HttpContext.RequestServices.GetRequiredService<SmpDbContext>();
-            var active = await db.AdminUsers.AsNoTracking().AnyAsync(x => x.Id == userId && x.IsActive);
-            if (!active) context.Fail("Account is inactive.");
+            var account = await db.AdminUsers.AsNoTracking().Where(x => x.Id == userId).Select(x => new { x.IsActive, x.Role }).SingleOrDefaultAsync();
+            if (account is null || !account.IsActive) { context.Fail("Account is inactive."); return; }
+            if (!string.Equals(context.Principal?.FindFirstValue("role"), account.Role, StringComparison.Ordinal))
+                context.Fail("Role changed; sign in again.");
         }
     };
 });
