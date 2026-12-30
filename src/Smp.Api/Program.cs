@@ -417,8 +417,34 @@ adminGallery.MapPut("/", async (SaveGalleryRequest request, SmpDbContext db, Cla
     try
     {
         using var document = System.Text.Json.JsonDocument.Parse(request.ItemsJson);
-        if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+        var root = document.RootElement;
+        if (root.ValueKind != System.Text.Json.JsonValueKind.Array)
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Gallery content must be a JSON array."] });
+        if (root.GetArrayLength() > 100)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["A gallery can contain at most 100 items."] });
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in root.EnumerateArray())
+        {
+            if (item.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !item.TryGetProperty("id", out var idValue) || idValue.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !item.TryGetProperty("title", out var titleValue) || titleValue.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !item.TryGetProperty("imageUrl", out var imageValue) || imageValue.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !item.TryGetProperty("altText", out var altValue) || altValue.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !item.TryGetProperty("sortOrder", out var orderValue) || !orderValue.TryGetInt32(out var sortOrder))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Each gallery item requires string id, title, imageUrl and altText fields plus an integer sortOrder."] });
+            var id = idValue.GetString()?.Trim() ?? "";
+            var title = titleValue.GetString()?.Trim() ?? "";
+            var imageUrl = imageValue.GetString()?.Trim() ?? "";
+            var altText = altValue.GetString()?.Trim() ?? "";
+            if (id.Length is < 1 or > 80 || !ids.Add(id) || title.Length is < 1 or > 160 ||
+                altText.Length is < 1 or > 500 || sortOrder < 0 ||
+                imageUrl.Length > 2048 || !Uri.TryCreate(imageUrl, UriKind.Absolute, out var imageUri) ||
+                imageUri.Scheme != Uri.UriSchemeHttps)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Gallery items need unique IDs, descriptive text, non-negative order and valid HTTPS image URLs."] });
+            if (item.TryGetProperty("caption", out var captionValue) &&
+                (captionValue.ValueKind != System.Text.Json.JsonValueKind.String || (captionValue.GetString()?.Length ?? 0) > 500))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Gallery captions must be text of at most 500 characters."] });
+        }
     }
     catch (System.Text.Json.JsonException)
     {
