@@ -35,9 +35,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             var rawId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub);
             if (!Guid.TryParse(rawId, out var userId)) { context.Fail("Invalid subject."); return; }
             var db = context.HttpContext.RequestServices.GetRequiredService<SmpDbContext>();
-            var account = await db.AdminUsers.AsNoTracking().Where(x => x.Id == userId).Select(x => new { x.IsActive, x.Role }).SingleOrDefaultAsync();
+            var account = await db.AdminUsers.AsNoTracking().Where(x => x.Id == userId).Select(x => new { x.IsActive, x.Role, x.PasswordChangedAt }).SingleOrDefaultAsync();
             if (account is null || !account.IsActive) { context.Fail("Account is inactive."); return; }
-            if (!string.Equals(context.Principal?.FindFirstValue("role"), account.Role, StringComparison.Ordinal))
+            var tokenPasswordVersion = context.Principal?.FindFirstValue("pwdv");
+            var currentPasswordVersion = account.PasswordChangedAt?.UtcTicks.ToString(CultureInfo.InvariantCulture) ?? "0";
+            if (!string.Equals(tokenPasswordVersion, currentPasswordVersion, StringComparison.Ordinal))
+                context.Fail("Password changed; sign in again.");
+            else if (!string.Equals(context.Principal?.FindFirstValue("role"), account.Role, StringComparison.Ordinal))
                 context.Fail("Role changed; sign in again.");
             else
             {
@@ -102,7 +106,7 @@ app.MapPost("/api/v1/auth/login", async (LoginRequest request, HttpContext conte
     var session = await sessions.CreateAsync(user, context.Connection.RemoteIpAddress?.ToString(), context.Request.Headers.UserAgent.ToString());
     AuthRefreshCookie.Set(context, session.RawToken, session.Session.ExpiresAt, context.RequestServices.GetRequiredService<IConfiguration>());
     var expiry = DateTimeOffset.UtcNow.AddMinutes(30);
-    var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new(JwtRegisteredClaimNames.Email, user.Email), new("name", user.FullName), new("role", user.Role) };
+    var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new(JwtRegisteredClaimNames.Email, user.Email), new("name", user.FullName), new("role", user.Role), new("pwdv", user.PasswordChangedAt?.UtcTicks.ToString(CultureInfo.InvariantCulture) ?? "0") };
     var effectivePermissions = await db.RolePermissions.AsNoTracking().Where(x => x.Role == user.Role).Select(x => x.Permission).ToListAsync();
     claims.AddRange(effectivePermissions.Select(x => new Claim("permission", x)));
     var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
@@ -139,6 +143,7 @@ app.MapPost("/api/v1/auth/change-password", async (ChangePasswordRequest request
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["newPassword"] = ["Choose a password you have not used for this account."] });
 
     user.PasswordHash = hasher.HashPassword(user, request.NewPassword);
+    user.PasswordChangedAt = DateTimeOffset.UtcNow;
     user.UpdatedAt = DateTimeOffset.UtcNow;
     var revokedAt = DateTimeOffset.UtcNow;
     await db.AuthSessions.Where(x => x.UserId == userId && x.RevokedAt == null)
@@ -614,7 +619,7 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
         u.Property(x => x.FullName).HasColumnName("full_name").HasMaxLength(120); u.Property(x => x.PasswordHash).HasColumnName("password_hash");
         u.Property(x => x.Role).HasColumnName("role").HasMaxLength(40); u.Property(x => x.IsActive).HasColumnName("is_active");
         u.Property(x => x.CreatedAt).HasColumnName("created_at"); u.Property(x => x.UpdatedAt).HasColumnName("updated_at");
-        u.Property(x => x.LastLoginAt).HasColumnName("last_login_at");
+        u.Property(x => x.LastLoginAt).HasColumnName("last_login_at"); u.Property(x => x.PasswordChangedAt).HasColumnName("password_changed_at");
 
         var c = b.Entity<ServiceCategory>(); c.ToTable("service_categories"); c.HasKey(x => x.Id); c.HasIndex(x => x.Slug).IsUnique();
         c.Property(x => x.Id).HasColumnName("id"); c.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(100);
@@ -687,7 +692,7 @@ public sealed class AuthSession
     public string? CreatedIp { get; set; }
     public string? UserAgent { get; set; }
 }
-public sealed class AdminUser { public Guid Id {get;set;}=Guid.NewGuid(); public required string Email {get;set;} public required string FullName {get;set;} public required string PasswordHash {get;set;} public string Role {get;set;}="content_editor"; public bool IsActive {get;set;}=true; public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset? LastLoginAt {get;set;} }
+public sealed class AdminUser { public Guid Id {get;set;}=Guid.NewGuid(); public required string Email {get;set;} public required string FullName {get;set;} public required string PasswordHash {get;set;} public string Role {get;set;}="content_editor"; public bool IsActive {get;set;}=true; public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset? LastLoginAt {get;set;} public DateTimeOffset? PasswordChangedAt {get;set;} }
 public sealed class ServiceCategory { public Guid Id {get;set;}=Guid.NewGuid(); public required string Slug {get;set;} public required string NameEn {get;set;} public required string NameMl {get;set;} public required string SummaryEn {get;set;} public required string SummaryMl {get;set;} public bool IsPublished {get;set;}=true; public int SortOrder {get;set;} public List<ServiceOffering> Services {get;set;}=[]; }
 public sealed class ServiceOffering { public Guid Id {get;set;}=Guid.NewGuid(); public Guid CategoryId {get;set;} public ServiceCategory? Category {get;set;} public required string Slug {get;set;} public required string NameEn {get;set;} public required string NameMl {get;set;} public bool IsPublished {get;set;}=true; public int SortOrder {get;set;} }
 public static class EnquiryStatuses { public static readonly string[] All=["new","in_progress","awaiting_customer","resolved","closed"]; }
