@@ -20,6 +20,7 @@ builder.Services.AddDbContext<SmpDbContext>(o => o.UseNpgsql(cs));
 builder.Services.AddScoped<PasswordHasher<AdminUser>>();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
 {
+    o.MapInboundClaims = false;
     o.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuer = true, ValidIssuer = issuer, ValidateAudience = true, ValidAudience = audience,
