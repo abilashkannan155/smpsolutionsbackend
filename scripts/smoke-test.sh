@@ -19,43 +19,74 @@ api_pid=$!
 cleanup() { kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true; }
 trap cleanup EXIT
 
+request() {
+  local method="$1"; local url="$2"; local data="${3-}"; local token="${4-}"
+  local response_file
+  response_file="$(mktemp)"
+  local args=(--silent --show-error --output "$response_file" --write-out '%{http_code}' --request "$method")
+  if [[ -n "$data" ]]; then args+=(--header 'Content-Type: application/json' --data "$data"); fi
+  if [[ -n "$token" ]]; then args+=(--header "Authorization: Bearer $token"); fi
+  local code
+  if ! code="$(curl "${args[@]}" "$url")"; then
+    echo "HTTP request transport failed: $method $url" >&2
+    cat "$response_file" >&2 || true
+    cat /tmp/smp-api.log >&2 || true
+    rm -f "$response_file"
+    return 1
+  fi
+  printf '%s' "$code" > /tmp/smp-last-http-code
+  cat "$response_file"
+  rm -f "$response_file"
+}
+
+expect_status() {
+  local expected="$1"; local actual="$2"; local label="$3"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Unexpected HTTP status for $label: expected $expected, got $actual" >&2
+    echo "Application log:" >&2
+    cat /tmp/smp-api.log >&2 || true
+    return 1
+  fi
+}
+
 for attempt in $(seq 1 40); do
-  if curl --silent --fail http://127.0.0.1:5080/health/ready >/dev/null; then break; fi
+  code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:5080/health/ready || true)"
+  if [[ "$code" == "200" ]]; then break; fi
   if ! kill -0 "$api_pid" 2>/dev/null; then cat /tmp/smp-api.log; exit 1; fi
   sleep 2
 done
-if ! curl --fail --silent http://127.0.0.1:5080/health/ready >/dev/null; then
-  echo "API readiness failed. Application log:"
+if [[ "${code:-}" != "200" ]]; then
+  echo "API readiness failed: HTTP ${code:-no-response}. Application log:"
   cat /tmp/smp-api.log
   exit 1
 fi
 
-catalogue=$(curl --fail --silent http://127.0.0.1:5080/api/v1/catalog/categories)
-category_count=$(printf '%s' "$catalogue" | jq 'length')
+catalogue="$(request GET http://127.0.0.1:5080/api/v1/catalog/categories)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "catalogue"
+category_count="$(printf '%s' "$catalogue" | jq 'length')"
 test "$category_count" -eq 10
 
-login=$(curl --fail --silent -H 'Content-Type: application/json' \
-  -d '{"email":"ci-admin@example.test","password":"Ci-Only-Strong-Password-123!"}' \
-  http://127.0.0.1:5080/api/v1/auth/login)
-token=$(printf '%s' "$login" | jq -r '.accessToken')
+login="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-admin@example.test","password":"Ci-Only-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "login"
+token="$(printf '%s' "$login" | jq -r '.accessToken')"
 test -n "$token"
-curl --fail --silent -H "Authorization: Bearer $token" http://127.0.0.1:5080/api/v1/auth/me >/dev/null
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated profile"
 
-enquiry=$(curl --fail --silent -H 'Content-Type: application/json' \
-  -d '{"name":"CI Smoke Test","email":"ci@example.test","phone":"9847158598","categorySlug":"insurance-services","preferredContactMethod":"phone","message":"Please contact me about the service.","consent":true}' \
-  http://127.0.0.1:5080/api/v1/enquiries)
-enquiry_id=$(printf '%s' "$enquiry" | jq -r '.enquiryId')
+enquiry="$(request POST http://127.0.0.1:5080/api/v1/enquiries" '{"name":"CI Smoke Test","email":"ci@example.test","phone":"9847158598","categorySlug":"insurance-services","preferredContactMethod":"phone","message":"Please contact me about the service.","consent":true}')"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "public enquiry"
+enquiry_id="$(printf '%s' "$enquiry" | jq -r '.enquiryId')"
 test -n "$enquiry_id"
 
-admin_list=$(curl --fail --silent -H "Authorization: Bearer $token" http://127.0.0.1:5080/api/v1/admin/enquiries)
+admin_list="$(request GET http://127.0.0.1:5080/api/v1/admin/enquiries "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin enquiry list"
 test "$(printf '%s' "$admin_list" | jq '.total')" -eq 1
 
-curl --fail --silent -X PATCH -H 'Content-Type: application/json' -H "Authorization: Bearer $token" \
-  -d '{"status":"in_progress","internalNotes":"CI verified workflow"}' \
-  "http://127.0.0.1:5080/api/v1/admin/enquiries/$enquiry_id" >/dev/null
+request PATCH "http://127.0.0.1:5080/api/v1/admin/enquiries/$enquiry_id" '{"status":"in_progress","internalNotes":"CI verified workflow"}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin enquiry update"
 
-unauthorized_code=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:5080/api/v1/admin/enquiries)
-test "$unauthorized_code" = "401"
+request GET http://127.0.0.1:5080/api/v1/admin/enquiries >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
 
 echo "API startup and request log:"
 cat /tmp/smp-api.log
