@@ -1,0 +1,46 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: smp_test
+          POSTGRES_USER: smp_test
+          POSTGRES_PASSWORD: smp_test_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smp_test -d smp_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client jq
+      - name: Restore
+        run: dotnet restore src/Smp.Api/Smp.Api.csproj
+      - name: Build
+        run: dotnet build src/Smp.Api/Smp.Api.csproj -c Release --no-restore
+      - name: Publish
+        run: dotnet publish src/Smp.Api/Smp.Api.csproj -c Release -o ./artifacts/api --no-build
+      - name: PostgreSQL-backed API smoke tests
+        run: bash scripts/smoke-test.sh

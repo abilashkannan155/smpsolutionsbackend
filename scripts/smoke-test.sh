@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ASPNETCORE_ENVIRONMENT=Production
+export ASPNETCORE_URLS=http://127.0.0.1:5080
+export ConnectionStrings__SmpDatabase="Host=127.0.0.1;Port=5432;Database=smp_test;Username=smp_test;Password=smp_test_pass"
+export Jwt__Issuer="smp-ci"
+export Jwt__Audience="smp-ci-website"
+export Jwt__SigningKey="ci-only-signing-key-with-more-than-32-bytes"
+export Cors__AllowedOrigins__0="http://127.0.0.1:3000"
+export BootstrapAdmin__Email="ci-admin@example.test"
+export BootstrapAdmin__FullName="CI Administrator"
+export BootstrapAdmin__Password="Ci-Only-Strong-Password-123!"
+
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/001_initial.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/002_content_and_settings.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/003_role_permissions.sql
+
+dotnet run --configuration Release --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
+api_pid=$!
+cleanup() { kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true; }
+trap cleanup EXIT
+
+request() {
+  local method="$1"; local url="$2"; local data="${3-}"; local token="${4-}"
+  local response_file
+  response_file="$(mktemp)"
+  local args=(--silent --show-error --output "$response_file" --write-out '%{http_code}' --request "$method")
+  if [[ -n "$data" ]]; then args+=(--header 'Content-Type: application/json' --data "$data"); fi
+  if [[ -n "$token" ]]; then args+=(--header "Authorization: Bearer $token"); fi
+  local code
+  if ! code="$(curl "${args[@]}" "$url")"; then
+    echo "HTTP request transport failed: $method $url" >&2
+    cat "$response_file" >&2 || true
+    cat /tmp/smp-api.log >&2 || true
+    rm -f "$response_file"
+    return 1
+  fi
+  printf '%s' "$code" > /tmp/smp-last-http-code
+  cat "$response_file"
+  rm -f "$response_file"
+}
+
+expect_status() {
+  local expected="$1"; local actual="$2"; local label="$3"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Unexpected HTTP status for $label: expected $expected, got $actual" >&2
+    echo "Application log:" >&2
+    cat /tmp/smp-api.log >&2 || true
+    return 1
+  fi
+}
+
+for attempt in $(seq 1 40); do
+  code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:5080/health/ready || true)"
+  if [[ "$code" == "200" ]]; then break; fi
+  if ! kill -0 "$api_pid" 2>/dev/null; then cat /tmp/smp-api.log; exit 1; fi
+  sleep 2
+done
+if [[ "${code:-}" != "200" ]]; then
+  echo "API readiness failed: HTTP ${code:-no-response}. Application log:"
+  cat /tmp/smp-api.log
+  exit 1
+fi
+
+catalogue="$(request GET http://127.0.0.1:5080/api/v1/catalog/categories)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "catalogue"
+category_count="$(printf '%s' "$catalogue" | jq 'length')"
+test "$category_count" -eq 10
+service_count="$(printf '%s' "$catalogue" | jq '[.[].services[]] | length')"
+test "$service_count" -eq 39
+
+login="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-admin@example.test","password":"Ci-Only-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "login"
+token="$(printf '%s' "$login" | jq -r '.accessToken')"
+test -n "$token"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated profile"
+
+enquiry="$(request POST http://127.0.0.1:5080/api/v1/enquiries '{"name":"CI Smoke Test","email":"ci@example.test","phone":"9847158598","categorySlug":"insurance-services","preferredContactMethod":"phone","message":"Please contact me about the service.","consent":true}')"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "public enquiry"
+enquiry_id="$(printf '%s' "$enquiry" | jq -r '.enquiryId')"
+test -n "$enquiry_id"
+
+admin_list="$(request GET http://127.0.0.1:5080/api/v1/admin/enquiries "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin enquiry list"
+test "$(printf '%s' "$admin_list" | jq '.total')" -eq 1
+
+request PATCH "http://127.0.0.1:5080/api/v1/admin/enquiries/$enquiry_id" '{"status":"in_progress","internalNotes":"CI verified workflow"}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin enquiry update"
+
+request GET http://127.0.0.1:5080/api/v1/admin/enquiries >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
+
+echo "API startup and request log:"
+cat /tmp/smp-api.log
+echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
+
+# Category, service, role and audit administration workflows.
+roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
+test "$(printf '%s' "$roles" | jq 'length')" -eq 3
+updated_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management","view_audit_logs"]}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions update"
+test "$(printf '%s' "$updated_role" | jq '.permissions | length')" -eq 2
+roles_after="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions persisted"
+test "$(printf '%s' "$roles_after" | jq '[.[] | select(.role == "content_editor")][0].permissions | length')" -eq 2
+
+# Role isolation and stale-token invalidation.
+created_editor="$(request POST http://127.0.0.1:5080/api/v1/admin/users/ '{"fullName":"CI Content Editor","email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!","role":"content_editor"}' "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "content editor creation"
+editor_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor login"
+editor_token="$(printf '%s' "$editor_login" | jq -r '.accessToken')"
+test -n "$editor_token"
+request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$editor_token" >/dev/null
+expect_status 403 "$(cat /tmp/smp-last-http-code)" "content editor role administration denial"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor permitted audit log access"
+request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management"]}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor permission revocation"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "stale token invalidation after permission change"
+editor_relogin="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor relogin after permission change"
+editor_new_token="$(printf '%s' "$editor_relogin" | jq -r '.accessToken')"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_new_token" >/dev/null
+expect_status 403 "$(cat /tmp/smp-last-http-code)" "revoked permission denied after relogin"
+
+editor_id="$(printf '%s' "$created_editor" | jq -r '.id')"
+request PATCH "http://127.0.0.1:5080/api/v1/admin/users/$editor_id/status" '{"isActive":false}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor deactivation"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$editor_new_token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token invalidation"
+
+
+forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
+expect_status 400 "$(cat /tmp/smp-last-http-code)" "restricted role permission denial"
+
+empty_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":[]}' "$token")"
+expect_status 400 "$(cat /tmp/smp-last-http-code)" "empty role permission denial"
+
+
+category_list="$(request GET http://127.0.0.1:5080/api/v1/admin/categories/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin category list"
+test "$(printf '%s' "$category_list" | jq 'length')" -eq 10
+
+new_category="$(request POST http://127.0.0.1:5080/api/v1/admin/categories/ '{"slug":"ci-test-category","nameEn":"CI Test Category","nameMl":"സിഐ പരീക്ഷണ വിഭാഗം","summaryEn":"Created by automated integration tests.","summaryMl":"ഓട്ടോമേറ്റഡ് പരിശോധനയ്ക്കായി സൃഷ്ടിച്ചത്.","isPublished":true,"sortOrder":999}' "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "category create"
+category_id="$(printf '%s' "$new_category" | jq -r '.id')"
+test -n "$category_id"
+
+new_service="$(request POST http://127.0.0.1:5080/api/v1/admin/services/ "{\"categoryId\":\"$category_id\",\"slug\":\"ci-test-service\",\"nameEn\":\"CI Test Service\",\"nameMl\":\"സിഐ പരീക്ഷണ സേവനം\",\"isPublished\":true,\"sortOrder\":1}" "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "service create"
+service_id="$(printf '%s' "$new_service" | jq -r '.id')"
+test -n "$service_id"
+
+updated_category="$(request PUT "http://127.0.0.1:5080/api/v1/admin/categories/$category_id" '{"slug":"ci-test-category","nameEn":"CI Test Category Updated","nameMl":"സിഐ പരീക്ഷണ വിഭാഗം പുതുക്കി","summaryEn":"Updated by automated integration tests.","summaryMl":"ഓട്ടോമേറ്റഡ് പരിശോധനയിലൂടെ പുതുക്കിയത്.","isPublished":true,"sortOrder":998}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "category update"
+
+audit="$(request GET "http://127.0.0.1:5080/api/v1/admin/audit-logs?action=category.created" "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "audit log list"
+test "$(printf '%s' "$audit" | jq '.total')" -ge 1
+
+request GET http://127.0.0.1:5080/api/v1/admin/categories/ >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous category denial"
+
+# Content pages and website settings.
+page="$(request PUT http://127.0.0.1:5080/api/v1/admin/content/pages/ci-home '{"title":"CI Home Page","contentJson":"{\"hero\":{\"heading\":\"Welcome to SMP\"}}","isPublished":true}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content page save"
+public_page="$(request GET http://127.0.0.1:5080/api/v1/content/pages/ci-home)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "public content page"
+test "$(printf '%s' "$public_page" | jq -r '.title')" = "CI Home Page"
+
+request PUT http://127.0.0.1:5080/api/v1/admin/settings/site.brand '{"valueJson":"{\"companyName\":\"SMP Solutions & Retreats\"}","isPublic":true}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "website setting save"
+public_settings="$(request GET http://127.0.0.1:5080/api/v1/settings/public)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "public settings"
+test "$(printf '%s' "$public_settings" | jq '[.[] | select(.key == "site.brand")] | length')" -eq 1
