@@ -93,7 +93,7 @@ app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, 
     var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
     var token = new JwtSecurityToken(issuer, audience, claims, DateTime.UtcNow, expiry.UtcDateTime, new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
     return Results.Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(token), tokenType = "Bearer", expiresAt = expiry,
-        user = new { id = user.Id, user.FullName, user.Email, user.Role, permissions = Permissions.ForRole(user.Role) } });
+        user = new { id = user.Id, user.FullName, user.Email, user.Role, permissions = effectivePermissions } });
 }).AllowAnonymous().WithTags("Authentication");
 
 app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db) =>
@@ -101,7 +101,9 @@ app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db)
     if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var id)) return Results.Unauthorized();
     var user = await db.AdminUsers.AsNoTracking().Where(x => x.Id == id && x.IsActive)
         .Select(x => new { id = x.Id, fullName = x.FullName, email = x.Email, role = x.Role, x.CreatedAt, x.LastLoginAt }).SingleOrDefaultAsync();
-    return user is null ? Results.Unauthorized() : Results.Ok(new { id = user.id, fullName = user.fullName, email = user.email, role = user.role, createdAt = user.CreatedAt, lastLoginAt = user.LastLoginAt, permissions = Permissions.ForRole(user.role) });
+    if (user is null) return Results.Unauthorized();
+    var permissions = await db.RolePermissions.AsNoTracking().Where(x => x.Role == user.role).Select(x => x.Permission).OrderBy(x => x).ToArrayAsync();
+    return Results.Ok(new { id = user.id, fullName = user.fullName, email = user.email, role = user.role, createdAt = user.CreatedAt, lastLoginAt = user.LastLoginAt, permissions });
 }).RequireAuthorization().WithTags("Authentication");
 
 app.MapGet("/api/v1/catalog/categories", async (SmpDbContext db) =>
