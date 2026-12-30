@@ -4,7 +4,8 @@ ASP.NET Core 10 API with PostgreSQL persistence for SMP Solutions & Retreats.
 
 ## Implemented API
 
-- JWT admin sign-in and current-user profile.
+- JWT admin sign-in and current-user profile (access-token bearer flow only).
+- Additive `auth_sessions` database schema for the upcoming refresh-session lifecycle; the API does not yet issue or consume refresh tokens.
 - Database-backed role and permission policies for `super_admin`, `admin`, and `content_editor`.
 - Public bilingual service-category and service catalogue.
 - Public enquiry submission with server-side validation, consent timestamp and per-IP rate limiting.
@@ -26,6 +27,7 @@ ASP.NET Core 10 API with PostgreSQL persistence for SMP Solutions & Retreats.
 psql "$DATABASE_URL" -f database/001_initial.sql
 psql "$DATABASE_URL" -f database/002_content_and_settings.sql
 psql "$DATABASE_URL" -f database/003_role_permissions.sql
+psql "$DATABASE_URL" -f database/004_auth_sessions.sql
 ```
 
 3. Configure environment variables (PowerShell example):
@@ -76,7 +78,7 @@ GitHub Actions restores and builds the .NET 10 API and runs the smoke test again
 
 ## Remaining integration and release gates
 
-- Connect the public enquiry form to `POST /api/v1/enquiries`; the current frontend still prepares a `mailto:` draft.
+- Complete backend refresh-session API and security controls: hashed-token issuance, atomic rotation, replay detection, logout/revocation, and CSRF/Origin validation before enabling browser cookie refresh.
 - Connect the frontend admin user, role, category, service, content, settings and audit screens to the authenticated API. The current admin UI remains preview-only and is not a server-enforced administration interface.
 - Add a profile-editing endpoint and gallery/media storage if those capabilities remain in the approved product scope.
 - Add transactional email delivery/outbox; no SMTP credentials or email delivery worker are configured here.
