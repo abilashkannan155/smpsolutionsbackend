@@ -1,88 +1,117 @@
 # SMP Solutions & Retreats Backend
 
-ASP.NET Core 10 API with PostgreSQL persistence for SMP Solutions & Retreats.
+ASP.NET Core 10 API with PostgreSQL persistence for the SMP Solutions & Retreats website and administration portal.
 
-## Implemented API
+## Implemented capabilities
 
-- JWT admin sign-in and current-user profile (access-token bearer flow only).
-- Additive `auth_sessions` database schema for the upcoming refresh-session lifecycle; the API does not yet issue or consume refresh tokens.
-- Database-backed role and permission policies for `super_admin`, `admin`, and `content_editor`.
-- Public bilingual service-category and service catalogue.
+- JWT administrator sign-in and current-user profile.
+- HttpOnly refresh-cookie sessions with hashed refresh-token persistence, rotation, replay detection, logout revocation, Origin validation and rate limiting.
+- Database-backed role and permission policies for `super_admin`, `admin` and `content_editor`.
+- Immediate access-token rejection when an account is deactivated, its role or role permissions change, or its password changes.
+- Administrator user creation, role assignment and activation/deactivation, including protection against self-deactivation and removal of the last active Super Admin.
+- Category and service CRUD.
+- Public bilingual service catalogue.
 - Public enquiry submission with server-side validation, consent timestamp and per-IP rate limiting.
-- Protected, paginated enquiry search and status/internal-note workflow.
-- Admin user listing, creation, role assignment and activation/deactivation.
-- Category and service CRUD operations.
-- Role listing and permission assignment.
-- Content-page editing and public published-page retrieval.
-- Website settings management and public settings retrieval.
+- Protected enquiry search, status and internal-note workflow.
+- Website page editing and public retrieval of published pages.
+- Website settings with public/private visibility.
+- Gallery metadata management and public/private publication. The gallery currently stores HTTPS image references and metadata; it does not accept binary file uploads or provide media storage.
+- Translation settings management.
 - Audit-log browsing and mutation audit events.
-- PostgreSQL SQL schema, Dockerfile, Compose, environment template, and .NET 10 GitHub Actions workflow.
+- PostgreSQL schema scripts, Docker image, Compose configuration and GitHub Actions CI.
+
+## Configuration
+
+Required runtime configuration:
+
+| Variable | Purpose |
+|---|---|
+| `ConnectionStrings__SmpDatabase` | PostgreSQL connection string |
+| `Jwt__Issuer` | JWT issuer |
+| `Jwt__Audience` | JWT audience |
+| `Jwt__SigningKey` | Random signing secret of at least 32 bytes |
+| `Cors__AllowedOrigins__0` | Exact trusted frontend origin |
+| `AuthCookies__Secure` | Set to `true` behind HTTPS; CI may use `false` locally |
+| `BootstrapAdmin__Email` | Optional first administrator email |
+| `BootstrapAdmin__FullName` | Optional first administrator name |
+| `BootstrapAdmin__Password` | Optional one-time bootstrap password |
+
+Do not commit secrets. Use a deployment secret manager or protected environment variables. The bootstrap administrator is created only when the admin table is empty and all bootstrap values are supplied. Remove the bootstrap password from runtime configuration after first provisioning.
 
 ## Run locally
 
 1. Start PostgreSQL.
-2. Apply the SQL files in numerical order:
+2. Apply all SQL files in numerical order:
 
 ```bash
-psql "$DATABASE_URL" -f database/001_initial.sql
-psql "$DATABASE_URL" -f database/002_content_and_settings.sql
-psql "$DATABASE_URL" -f database/003_role_permissions.sql
-psql "$DATABASE_URL" -f database/004_auth_sessions.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/001_initial.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/002_content_and_settings.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/003_role_permissions.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/004_auth_sessions.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/005_gallery_permission.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/006_password_version.sql
 ```
 
-3. Configure environment variables (PowerShell example):
+3. Configure the required variables and run:
 
-```powershell
-$env:ConnectionStrings__SmpDatabase="Host=localhost;Database=smp;Username=smp_app;Password=<password>"
-$env:Jwt__Issuer="smp-api"
-$env:Jwt__Audience="smp-website"
-$env:Jwt__SigningKey="<random-secret-at-least-32-bytes>"
-$env:Cors__AllowedOrigins__0="http://localhost:3000"
-$env:BootstrapAdmin__Email="admin@example.test"
-$env:BootstrapAdmin__FullName="SMP Administrator"
-$env:BootstrapAdmin__Password="<unique-password-at-least-12-characters>"
-dotnet run --project src/Smp.Api
+```bash
+dotnet restore src/Smp.Api/Smp.Api.csproj
+dotnet run --project src/Smp.Api/Smp.Api.csproj
 ```
 
-The bootstrap administrator is created only when the admin table is empty and all three bootstrap values are supplied. Remove the bootstrap password from the environment after first provisioning. Do not commit secrets.
+The API bootstrap seeds missing baseline permissions for built-in roles. Existing additional role permissions are retained.
 
-For containers, copy `.env.example` to `.env`, set unique values, then run `docker compose up --build`.
+## Docker Compose
 
-## Routes
+Copy `.env.example` to `.env`, replace every placeholder with unique secrets, set the exact website origin and run:
+
+```bash
+docker compose up --build -d
+docker compose logs -f api
+```
+
+Compose mounts migrations `001` through `006` into PostgreSQL's initialization directory. PostgreSQL runs those scripts only when the data directory is first initialized. **For an existing persistent volume, adding a new mount does not apply a migration**; apply the new SQL file manually in order against that database. Back up the database before applying production schema changes.
+
+## Important routes
 
 | Method | Route | Access |
 |---|---|---|
 | GET | `/health/live` | Public |
 | GET | `/health/ready` | Public, database readiness |
-| POST | `/api/v1/auth/login` | Public |
-| GET | `/api/v1/auth/me` | Bearer token |
+| POST | `/api/v1/auth/login` | Public, rate-limited |
+| POST | `/api/v1/auth/refresh` | HttpOnly cookie + trusted Origin |
+| POST | `/api/v1/auth/logout` | HttpOnly cookie + trusted Origin |
+| POST | `/api/v1/auth/change-password` | Authenticated |
+| GET | `/api/v1/auth/me` | Authenticated |
 | GET | `/api/v1/catalog/categories` | Public |
 | POST | `/api/v1/enquiries` | Public, rate-limited |
 | GET/PATCH | `/api/v1/admin/enquiries` | `manage_enquiries` |
-| GET/POST/PATCH | `/api/v1/admin/users` | `manage_users` |
+| GET/POST/PATCH | `/api/v1/admin/users` | `manage_users` / `manage_roles` |
+| GET/PUT | `/api/v1/admin/roles` | `manage_roles` |
 | GET/POST/PUT/DELETE | `/api/v1/admin/categories` | `manage_service_categories` |
 | GET/POST/PUT/DELETE | `/api/v1/admin/services` | `manage_services` |
-| GET | `/api/v1/admin/roles` | `manage_roles` |
-| PUT | `/api/v1/admin/roles/{role}/permissions` | `manage_roles` |
-| PATCH | `/api/v1/admin/users/{id}/role` | `manage_roles` |
-| GET | `/api/v1/admin/audit-logs` | `view_audit_logs` |
+| GET/PUT | `/api/v1/admin/gallery` | `manage_gallery` |
+| GET | `/api/v1/gallery` | Public items only |
+| GET/PUT | `/api/v1/admin/translations` | `view_content_management` |
 | GET/PUT | `/api/v1/admin/content/pages` | `view_content_management` |
 | GET | `/api/v1/content/pages/{slug}` | Public, published pages only |
-| GET | `/api/v1/admin/settings` | `manage_website_settings` |
-| PUT | `/api/v1/admin/settings/{key}` | `manage_website_settings` |
-| GET | `/api/v1/settings/public` | Public |
+| GET/PUT | `/api/v1/admin/settings` | `manage_website_settings` |
+| GET | `/api/v1/settings/public` | Public settings only |
+| GET | `/api/v1/admin/audit-logs` | `view_audit_logs` |
 
 ## Verification
 
-GitHub Actions restores and builds the .NET 10 API and runs the smoke test against a disposable PostgreSQL service. The smoke test exercises readiness, catalogue data, admin sign-in/profile, enquiry submission, protected enquiry listing/status update, and anonymous access denial. Consult the latest workflow run for the authoritative result.
+GitHub Actions builds the .NET 10 API and executes a PostgreSQL-backed smoke suite. The suite covers clean schema initialization, readiness, seeded catalogue data, authentication, refresh-cookie rotation and logout, CORS Origin rejection, public enquiry creation, protected enquiry management, role and permission changes, stale-token rejection, account deactivation, category/service management, content publication, website settings, gallery publication boundaries and password-change token invalidation.
 
-## Remaining integration and release gates
+The workflow result is the authoritative CI status. A green build alone does not replace paired browser-to-API acceptance in an isolated staging environment.
 
-- Complete backend refresh-session API and security controls: hashed-token issuance, atomic rotation, replay detection, logout/revocation, and CSRF/Origin validation before enabling browser cookie refresh.
-- Connect the frontend admin user, role, category, service, content, settings and audit screens to the authenticated API. The current admin UI remains preview-only and is not a server-enforced administration interface.
-- Add a profile-editing endpoint and gallery/media storage if those capabilities remain in the approved product scope.
-- Add transactional email delivery/outbox; no SMTP credentials or email delivery worker are configured here.
-- Add formal PostgreSQL migration/versioning, broader integration/security tests and paired staging end-to-end acceptance before production.
-- Restrict CORS to the deployed frontend origins, enforce HTTPS at ingress and keep secrets in a secret manager.
+## Remaining release dependencies and boundaries
 
-No production deployment or production credential setup is included.
+- Gallery file upload and media lifecycle are not implemented. Current gallery entries reference HTTPS-hosted images. A production upload capability requires an approved object-storage provider, credentials, lifecycle/retention policy and malware/content validation.
+- Password recovery by email is not implemented. It requires a verified transactional email provider, delivery monitoring and single-use expiring reset tokens.
+- Profile editing is not implemented; the current profile workspace supports identity display and password change.
+- No production secrets, live email credentials, media-storage credentials or deployment target are configured in this repository.
+- SQL scripts are ordered and idempotent at the individual statement level, but there is not yet a migration-history ledger or automated upgrade runner for existing environments.
+- Production release still requires backup/restore rehearsal, migration validation against a copy of production data, exact CORS/HTTPS configuration, secret-manager setup, paired staging acceptance and an approved deployment window.
+
+No production deployment or production credential activation is performed by CI.
