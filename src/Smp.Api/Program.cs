@@ -270,11 +270,57 @@ app.MapGet("/api/v1/admin/audit-logs", async (string? action, string? entityType
     return Results.Ok(new { items = rows, page = p, pageSize = size, total });
 }).RequireAuthorization(Permissions.ManageRoles).WithTags("Audit administration");
 
+
+var adminContent = app.MapGroup("/api/v1/admin/content/pages").RequireAuthorization(Permissions.ViewContent).WithTags("Content management");
+adminContent.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.ContentPages.AsNoTracking().OrderBy(x => x.Slug)
+    .Select(x => new { x.Id, x.Slug, x.Title, x.IsPublished, x.UpdatedAt }).ToListAsync()));
+adminContent.MapGet("/{slug}", async (string slug, SmpDbContext db) =>
+{
+    var page = await db.ContentPages.AsNoTracking().SingleOrDefaultAsync(x => x.Slug == slug);
+    return page is null ? Results.NotFound() : Results.Ok(new { page.Id, page.Slug, page.Title, contentJson = page.ContentJson, page.IsPublished, page.UpdatedAt });
+});
+adminContent.MapPut("/{slug}", async (string slug, SaveContentPageRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (!System.Text.RegularExpressions.Regex.IsMatch(slug, "^[a-z0-9]+(?:-[a-z0-9]+)*$") ||
+        !ValidText(request.Title, 180) || string.IsNullOrWhiteSpace(request.ContentJson) || request.ContentJson.Length > 100000 ||
+        !IsJson(request.ContentJson))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["page"] = ["Provide a valid slug, title and JSON content (maximum 100 KB)."] });
+    var page = await db.ContentPages.SingleOrDefaultAsync(x => x.Slug == slug);
+    if (page is null) { page = new ContentPage { Slug = slug, Title = request.Title.Trim(), ContentJson = request.ContentJson, IsPublished = request.IsPublished }; db.ContentPages.Add(page); }
+    else { page.Title = request.Title.Trim(); page.ContentJson = request.ContentJson; page.IsPublished = request.IsPublished; page.UpdatedAt = DateTimeOffset.UtcNow; }
+    AddAudit(db, principal, "content_page.saved", "content_page", slug, new { page.IsPublished });
+    await db.SaveChangesAsync();
+    return Results.Ok(new { page.Id, page.Slug, page.Title, page.IsPublished, page.UpdatedAt });
+});
+app.MapGet("/api/v1/content/pages/{slug}", async (string slug, SmpDbContext db) =>
+{
+    var page = await db.ContentPages.AsNoTracking().SingleOrDefaultAsync(x => x.Slug == slug && x.IsPublished);
+    return page is null ? Results.NotFound() : Results.Ok(new { page.Slug, page.Title, contentJson = page.ContentJson, page.UpdatedAt });
+}).AllowAnonymous().WithTags("Public content");
+
+var adminSettings = app.MapGroup("/api/v1/admin/settings").RequireAuthorization(Permissions.ManageSettings).WithTags("Website settings");
+adminSettings.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.WebsiteSettings.AsNoTracking().OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson, x.UpdatedAt }).ToListAsync()));
+adminSettings.MapPut("/{key}", async (string key, SaveWebsiteSettingRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (!System.Text.RegularExpressions.Regex.IsMatch(key, "^[a-z][a-z0-9_.-]{1,79}$") ||
+        string.IsNullOrWhiteSpace(request.ValueJson) || request.ValueJson.Length > 20000 || !IsJson(request.ValueJson))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["setting"] = ["Provide a valid key and JSON value (maximum 20 KB)."] });
+    var setting = await db.WebsiteSettings.SingleOrDefaultAsync(x => x.Key == key);
+    if (setting is null) { setting = new WebsiteSetting { Key = key, ValueJson = request.ValueJson }; db.WebsiteSettings.Add(setting); }
+    else { setting.ValueJson = request.ValueJson; setting.UpdatedAt = DateTimeOffset.UtcNow; }
+    AddAudit(db, principal, "website_setting.updated", "website_setting", key, new { key });
+    await db.SaveChangesAsync();
+    return Results.Ok(new { setting.Key, setting.UpdatedAt });
+});
+app.MapGet("/api/v1/settings/public", async (SmpDbContext db) =>
+    Results.Ok(await db.WebsiteSettings.AsNoTracking().Where(x => x.IsPublic).OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson }).ToListAsync()))
+    .AllowAnonymous().WithTags("Public settings");
+
 await BootstrapAsync(app);
 app.Run();
 
 
-static bool ValidText(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
+static bool ValidText(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;\nstatic bool IsJson(string value) { try { using var _ = System.Text.Json.JsonDocument.Parse(value); return true; } catch (System.Text.Json.JsonException) { return false; } }
 static void AddAudit(SmpDbContext db, ClaimsPrincipal principal, string action, string entityType, string entityId, object details) =>
     db.AuditLogs.Add(new AuditLog { ActorUserId = ActorId(principal), Action = action, EntityType = entityType, EntityId = entityId, Details = System.Text.Json.JsonSerializer.Serialize(details) });
 
@@ -380,7 +426,7 @@ static async Task SeedCatalogAsync(SmpDbContext db)
 public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbContext(options)
 {
     public DbSet<AdminUser> AdminUsers => Set<AdminUser>(); public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
-    public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();\n    public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         var u = b.Entity<AdminUser>(); u.ToTable("admin_users"); u.HasKey(x => x.Id); u.HasIndex(x => x.Email).IsUnique();
@@ -412,6 +458,14 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
         e.Property(x => x.ConsentAt).HasColumnName("consent_at"); e.Property(x => x.CreatedAt).HasColumnName("created_at");
         e.Property(x => x.UpdatedAt).HasColumnName("updated_at"); e.Property(x => x.InternalNotes).HasColumnName("internal_notes").HasMaxLength(4000);
 
+        var cp = b.Entity<ContentPage>(); cp.ToTable("content_pages"); cp.HasKey(x => x.Id); cp.HasIndex(x => x.Slug).IsUnique();
+        cp.Property(x => x.Id).HasColumnName("id"); cp.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(100);
+        cp.Property(x => x.Title).HasColumnName("title").HasMaxLength(180); cp.Property(x => x.ContentJson).HasColumnName("content_json").HasColumnType("jsonb");
+        cp.Property(x => x.IsPublished).HasColumnName("is_published"); cp.Property(x => x.CreatedAt).HasColumnName("created_at"); cp.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        var ws = b.Entity<WebsiteSetting>(); ws.ToTable("website_settings"); ws.HasKey(x => x.Key);
+        ws.Property(x => x.Key).HasColumnName("key").HasMaxLength(80); ws.Property(x => x.ValueJson).HasColumnName("value_json").HasColumnType("jsonb");
+        ws.Property(x => x.IsPublic).HasColumnName("is_public"); ws.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+
         var a = b.Entity<AuditLog>(); a.ToTable("audit_logs"); a.HasKey(x => x.Id); a.HasIndex(x => x.CreatedAt);
         a.Property(x => x.Id).HasColumnName("id"); a.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
         a.Property(x => x.Action).HasColumnName("action").HasMaxLength(100); a.Property(x => x.EntityType).HasColumnName("entity_type").HasMaxLength(100);
@@ -425,10 +479,12 @@ public sealed class ServiceOffering { public Guid Id {get;set;}=Guid.NewGuid(); 
 public static class EnquiryStatuses { public static readonly string[] All=["new","in_progress","awaiting_customer","resolved","closed"]; }
 public sealed class Enquiry { public Guid Id {get;set;}=Guid.NewGuid(); public required string Name {get;set;} public string? Email {get;set;} public required string Phone {get;set;} public Guid CategoryId {get;set;} public Guid? ServiceId {get;set;} public required string PreferredContactMethod {get;set;} public required string Message {get;set;} public string Status {get;set;}="new"; public DateTimeOffset ConsentAt {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public string? InternalNotes {get;set;} }
 public sealed class AuditLog { public Guid Id {get;set;}=Guid.NewGuid(); public Guid? ActorUserId {get;set;} public required string Action {get;set;} public required string EntityType {get;set;} public required string EntityId {get;set;} public string? Details {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; }
+public sealed class ContentPage { public Guid Id {get;set;}=Guid.NewGuid(); public required string Slug {get;set;} public required string Title {get;set;} public required string ContentJson {get;set;} public bool IsPublished {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
+public sealed class WebsiteSetting { public required string Key {get;set;} public required string ValueJson {get;set;} public bool IsPublic {get;set;} public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
 public static class Permissions
 {
-    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management";
-    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent];
+    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management", ManageSettings="manage_website_settings";
+    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent,ManageSettings];
     public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent], "content_editor"=>[ViewContent], _=>[] };
     public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
 }
@@ -440,4 +496,4 @@ public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
 
 public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
-public sealed record SetUserRoleRequest(string Role);
+public sealed record SetUserRoleRequest(string Role);\npublic sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);\npublic sealed record SaveWebsiteSettingRequest(string ValueJson);
