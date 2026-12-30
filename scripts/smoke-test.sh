@@ -165,9 +165,8 @@ request GET http://127.0.0.1:5080/api/v1/auth/me "" "$editor_new_token" >/dev/nu
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token invalidation"
 
 # Password change must revoke refresh sessions and invalidate already-issued access tokens.
-# Password change must revoke refresh sessions and invalidate already-issued access tokens.
 new_password="${BootstrapAdmin__Password}-Changed-456A"
-password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$new_token")"
+password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
 request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
