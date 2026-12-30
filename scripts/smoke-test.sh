@@ -212,6 +212,8 @@ expect_status 200 "$(cat /tmp/smp-last-http-code)" "public settings"
 test "$(printf '%s' "$public_settings" | jq '[.[] | select(.key == "site.brand")] | length')" -eq 1
 
 # Gallery metadata CRUD and publication boundary.
+invalid_gallery="$(request PUT http://127.0.0.1:5080/api/v1/admin/gallery/ '{"itemsJson":"[{\"id\":\"bad\",\"title\":\"Bad\",\"imageUrl\":\"http://example.test/a.jpg\",\"altText\":\"Alt\",\"sortOrder\":0}]","isPublic":true}' "$token")"
+expect_status 400 "$(cat /tmp/smp-last-http-code)" "gallery rejects non-HTTPS image URLs"
 gallery_payload='[{"id":"ci-gallery-1","title":"CI Gallery Image","imageUrl":"https://images.example.test/smp-ci.jpg","altText":"A sample SMP retreat image","caption":"CI gallery item","sortOrder":1}]'
 gallery_saved="$(request PUT http://127.0.0.1:5080/api/v1/admin/gallery/ "{\"itemsJson\":$(printf '%s' "$gallery_payload" | jq -Rs .),\"isPublic\":true}" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "gallery save"
