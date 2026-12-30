@@ -306,8 +306,8 @@ adminSettings.MapPut("/{key}", async (string key, SaveWebsiteSettingRequest requ
         string.IsNullOrWhiteSpace(request.ValueJson) || request.ValueJson.Length > 20000 || !IsJson(request.ValueJson))
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["setting"] = ["Provide a valid key and JSON value (maximum 20 KB)."] });
     var setting = await db.WebsiteSettings.SingleOrDefaultAsync(x => x.Key == key);
-    if (setting is null) { setting = new WebsiteSetting { Key = key, ValueJson = request.ValueJson }; db.WebsiteSettings.Add(setting); }
-    else { setting.ValueJson = request.ValueJson; setting.UpdatedAt = DateTimeOffset.UtcNow; }
+    if (setting is null) { setting = new WebsiteSetting { Key = key, ValueJson = request.ValueJson, IsPublic = request.IsPublic }; db.WebsiteSettings.Add(setting); }
+    else { setting.ValueJson = request.ValueJson; setting.IsPublic = request.IsPublic; setting.UpdatedAt = DateTimeOffset.UtcNow; }
     AddAudit(db, principal, "website_setting.updated", "website_setting", key, new { key });
     await db.SaveChangesAsync();
     return Results.Ok(new { setting.Key, setting.UpdatedAt });
@@ -496,4 +496,4 @@ public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
 
 public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
-public sealed record SetUserRoleRequest(string Role);\npublic sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);\npublic sealed record SaveWebsiteSettingRequest(string ValueJson);
+public sealed record SetUserRoleRequest(string Role);\npublic sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);\npublic sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
