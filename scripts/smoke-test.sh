@@ -99,6 +99,13 @@ echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profil
 roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
 test "$(printf '%s' "$roles" | jq 'length')" -eq 3
+updated_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management","view_audit_logs"]}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions update"
+test "$(printf '%s' "$updated_role" | jq '.permissions | length')" -eq 2
+roles_after="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions persisted"
+test "$(printf '%s' "$roles_after" | jq '[.[] | select(.role == "content_editor")][0].permissions | length')" -eq 2
+
 
 category_list="$(request GET http://127.0.0.1:5080/api/v1/admin/categories/ "" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin category list"
