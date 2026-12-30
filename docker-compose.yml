@@ -8,6 +8,11 @@ services:
     volumes:
       - smp_data:/var/lib/postgresql/data
       - ./database/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+      - ./database/002_content_and_settings.sql:/docker-entrypoint-initdb.d/002_content_and_settings.sql:ro
+      - ./database/003_role_permissions.sql:/docker-entrypoint-initdb.d/003_role_permissions.sql:ro
+      - ./database/004_auth_sessions.sql:/docker-entrypoint-initdb.d/004_auth_sessions.sql:ro
+      - ./database/005_gallery_permission.sql:/docker-entrypoint-initdb.d/005_gallery_permission.sql:ro
+      - ./database/006_password_version.sql:/docker-entrypoint-initdb.d/006_password_version.sql:ro
     healthcheck:
       test: ["CMD-SHELL","pg_isready -U smp_app -d smp"]
       interval: 5s
