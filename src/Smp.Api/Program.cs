@@ -74,6 +74,8 @@ builder.Services.AddCors(o => o.AddPolicy("website", p =>
 var app = builder.Build();
 app.UseHttpsRedirection(); app.UseCors("website"); app.UseRateLimiter(); app.UseAuthentication(); app.UseAuthorization();
 
+app.MapAuthSessionEndpoints(issuer, audience, signingKey, builder.Configuration);
+
 app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
 app.MapGet("/health/ready", async (SmpDbContext db, CancellationToken ct) =>
     await db.Database.CanConnectAsync(ct) ? Results.Ok(new { status = "ready" }) : Results.Problem("Database unavailable.", statusCode: 503));
