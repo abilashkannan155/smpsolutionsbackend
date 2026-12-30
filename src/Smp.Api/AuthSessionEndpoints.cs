@@ -77,7 +77,7 @@ public static class AuthSessionEndpoints
 
 public static class AuthRefreshCookie
 {
-    public const string Name = "__Host-smp_refresh";
+    public const string Name = "smp_refresh";
 
     public static void Set(HttpContext context, string token, DateTimeOffset expiresAt, IConfiguration configuration)
     {
