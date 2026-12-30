@@ -38,6 +38,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             if (account is null || !account.IsActive) { context.Fail("Account is inactive."); return; }
             if (!string.Equals(context.Principal?.FindFirstValue("role"), account.Role, StringComparison.Ordinal))
                 context.Fail("Role changed; sign in again.");
+            else
+            {
+                var expected = await db.RolePermissions.AsNoTracking().Where(x => x.Role == account.Role).Select(x => x.Permission).OrderBy(x => x).ToArrayAsync();
+                var supplied = context.Principal?.FindAll("permission").Select(x => x.Value).OrderBy(x => x).ToArray() ?? [];
+                if (!expected.SequenceEqual(supplied)) context.Fail("Role permissions changed; sign in again.");
+            }
         }
     };
 });
@@ -82,7 +88,8 @@ app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, 
     user.LastLoginAt = DateTimeOffset.UtcNow; user.UpdatedAt = DateTimeOffset.UtcNow; await db.SaveChangesAsync();
     var expiry = DateTimeOffset.UtcNow.AddMinutes(30);
     var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new(JwtRegisteredClaimNames.Email, user.Email), new("name", user.FullName), new("role", user.Role) };
-    claims.AddRange(Permissions.ForRole(user.Role).Select(x => new Claim("permission", x)));
+    var effectivePermissions = await db.RolePermissions.AsNoTracking().Where(x => x.Role == user.Role).Select(x => x.Permission).ToListAsync();
+    claims.AddRange(effectivePermissions.Select(x => new Claim("permission", x)));
     var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
     var token = new JwtSecurityToken(issuer, audience, claims, DateTime.UtcNow, expiry.UtcDateTime, new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
     return Results.Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(token), tokenType = "Bearer", expiresAt = expiry,
@@ -279,7 +286,7 @@ adminUsers.MapPatch("/{id:guid}/role", async (Guid id, SetUserRoleRequest reques
     if (request.Role == "super_admin" && !principal.HasClaim("permission", Permissions.ManageRoles)) return Results.Forbid();
     var previous = user.Role; user.Role = request.Role; user.UpdatedAt = DateTimeOffset.UtcNow;
     AddAudit(db, principal, "admin_user.role_changed", "admin_user", id.ToString(), new { from = previous, to = user.Role }); await db.SaveChangesAsync();
-    return Results.Ok(new { user.Id, user.Role, permissions = Permissions.ForRole(user.Role) });
+    return Results.Ok(new { user.Id, user.Role, permissions = effectivePermissions });
 }).RequireAuthorization(Permissions.ManageRoles);
 app.MapGet("/api/v1/admin/audit-logs", async (string? action, string? entityType, int? page, int? pageSize, SmpDbContext db) =>
 {
