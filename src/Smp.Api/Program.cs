@@ -269,6 +269,8 @@ adminRoles.MapPut("/{role}/permissions", async (string role, UpdateRolePermissio
     var requested = request.Permissions?.Distinct(StringComparer.Ordinal).ToArray() ?? [];
     if (requested.Any(x => !Permissions.All.Contains(x)) || requested.Length != (request.Permissions?.Length ?? 0))
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["permissions"] = ["Choose unique supported permissions."] });
+    if (requested.Length == 0)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["permissions"] = ["At least one permission is required for an admin-managed role."] });
     if (requested.Contains(Permissions.ManageRoles) || requested.Contains(Permissions.ManageUsers) || requested.Contains(Permissions.ManageSettings))
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["permissions"] = ["Admin-managed roles cannot receive role, user or website-settings administration privileges."] });
     var existing = await db.RolePermissions.Where(x => x.Role == role).ToListAsync();
