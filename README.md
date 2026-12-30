@@ -43,10 +43,10 @@ For containers, copy `.env.example` to `.env`, set unique values, then run `dock
 | POST | `/api/v1/enquiries` | Public, rate-limited |
 | GET/PATCH | `/api/v1/admin/enquiries` | `manage_enquiries` |
 | GET/POST | `/api/v1/admin/users` | `manage_users` |
-| POST | `/health/live` | Public |
+| GET | `/health/live` | Public |
 | GET | `/health/ready` | Database readiness |
 
-## Remaining integration/release gates
+## Verification\n\nGitHub Actions restores and builds the .NET 10 API, then runs `scripts/smoke-test.sh` against a disposable PostgreSQL 17 service. The smoke test applies the SQL schema and exercises readiness, the seeded 10-category catalogue, admin sign-in/profile, enquiry submission, protected enquiry listing/status update, and anonymous access denial.\n\n## Remaining integration/release gates
 
 - Import all individual bilingual service offerings from the frontend catalogue; only the category seed data is included here.
 - Connect the frontend enquiry form to `POST /api/v1/enquiries`; the current website still prepares a `mailto:` draft.
