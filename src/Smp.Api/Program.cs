@@ -1,0 +1,239 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+
+var builder = WebApplication.CreateBuilder(args);
+var cs = builder.Configuration.GetConnectionString("SmpDatabase") ?? throw new InvalidOperationException("ConnectionStrings:SmpDatabase is required.");
+var issuer = builder.Configuration["Jwt:Issuer"] ?? throw new InvalidOperationException("Jwt:Issuer is required.");
+var audience = builder.Configuration["Jwt:Audience"] ?? throw new InvalidOperationException("Jwt:Audience is required.");
+var signingKey = builder.Configuration["Jwt:SigningKey"] ?? throw new InvalidOperationException("Jwt:SigningKey is required.");
+if (Encoding.UTF8.GetByteCount(signingKey) < 32) throw new InvalidOperationException("Jwt:SigningKey must be at least 32 bytes.");
+
+builder.Services.AddDbContext<SmpDbContext>(o => o.UseNpgsql(cs));
+builder.Services.AddScoped<PasswordHasher<AdminUser>>();
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
+{
+    o.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuer = true, ValidIssuer = issuer, ValidateAudience = true, ValidAudience = audience,
+        ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
+        ValidateLifetime = true, ClockSkew = TimeSpan.FromSeconds(30), NameClaimType = "name", RoleClaimType = "role"
+    };
+});
+builder.Services.AddAuthorization(o =>
+{
+    foreach (var permission in Permissions.All) o.AddPolicy(permission, p => p.RequireClaim("permission", permission));
+});
+builder.Services.AddRateLimiter(o =>
+{
+    o.AddFixedWindowLimiter("public-enquiry", x => { x.PermitLimit = 8; x.Window = TimeSpan.FromMinutes(1); x.QueueLimit = 0; });
+    o.RejectionStatusCode = 429;
+});
+builder.Services.AddCors(o => o.AddPolicy("website", p =>
+{
+    var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+    if (origins.Length > 0) p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();
+}));
+var app = builder.Build();
+app.UseHttpsRedirection(); app.UseCors("website"); app.UseRateLimiter(); app.UseAuthentication(); app.UseAuthorization();
+
+app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
+app.MapGet("/health/ready", async (SmpDbContext db, CancellationToken ct) =>
+    await db.Database.CanConnectAsync(ct) ? Results.Ok(new { status = "ready" }) : Results.Problem("Database unavailable.", statusCode: 503));
+
+app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, PasswordHasher<AdminUser> hasher) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["credentials"] = ["Email and password are required."] });
+    var email = request.Email.Trim().ToLowerInvariant();
+    var user = await db.AdminUsers.SingleOrDefaultAsync(x => x.Email == email);
+    if (user is null || !user.IsActive || hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password) == PasswordVerificationResult.Failed)
+        return Results.Problem("Invalid email or password.", statusCode: 401);
+    user.LastLoginAt = DateTimeOffset.UtcNow; user.UpdatedAt = DateTimeOffset.UtcNow; await db.SaveChangesAsync();
+    var expiry = DateTimeOffset.UtcNow.AddMinutes(30);
+    var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new(JwtRegisteredClaimNames.Email, user.Email), new("name", user.FullName), new("role", user.Role) };
+    claims.AddRange(Permissions.ForRole(user.Role).Select(x => new Claim("permission", x)));
+    var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey));
+    var token = new JwtSecurityToken(issuer, audience, claims, DateTime.UtcNow, expiry.UtcDateTime, new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
+    return Results.Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(token), tokenType = "Bearer", expiresAt = expiry,
+        user = new { id = user.Id, user.FullName, user.Email, user.Role, permissions = Permissions.ForRole(user.Role) } });
+}).AllowAnonymous().WithTags("Authentication");
+
+app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db) =>
+{
+    if (!Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var id)) return Results.Unauthorized();
+    var user = await db.AdminUsers.AsNoTracking().Where(x => x.Id == id && x.IsActive)
+        .Select(x => new { id = x.Id, fullName = x.FullName, email = x.Email, role = x.Role, x.CreatedAt, x.LastLoginAt }).SingleOrDefaultAsync();
+    return user is null ? Results.Unauthorized() : Results.Ok(new { user.Id, user.FullName, user.Email, user.Role, user.CreatedAt, user.LastLoginAt, permissions = Permissions.ForRole(user.Role) });
+}).RequireAuthorization().WithTags("Authentication");
+
+app.MapGet("/api/v1/catalog/categories", async (SmpDbContext db) =>
+    Results.Ok(await db.ServiceCategories.AsNoTracking().Where(x => x.IsPublished).OrderBy(x => x.SortOrder)
+        .Select(x => new { x.Slug, name = new { en = x.NameEn, ml = x.NameMl }, summary = new { en = x.SummaryEn, ml = x.SummaryMl },
+            services = x.Services.Where(s => s.IsPublished).OrderBy(s => s.SortOrder).Select(s => new { s.Slug, name = new { en = s.NameEn, ml = s.NameMl } }) }).ToListAsync()))
+    .AllowAnonymous().WithTags("Public catalogue");
+
+app.MapPost("/api/v1/enquiries", async (SubmitEnquiryRequest request, SmpDbContext db) =>
+{
+    var errors = new Dictionary<string, string[]>();
+    void Error(string field, string message) => errors[field] = [message];
+    if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 100) Error("name", "Name is required (maximum 100 characters).");
+    if (request.Email?.Length > 254 || (!string.IsNullOrWhiteSpace(request.Email) && !new EmailAddressAttribute().IsValid(request.Email.Trim()))) Error("email", "Enter a valid email.");
+    var digits = request.Phone?.Count(char.IsDigit) ?? 0;
+    if (string.IsNullOrWhiteSpace(request.Phone) || request.Phone.Length > 32 || !System.Text.RegularExpressions.Regex.IsMatch(request.Phone, @"^\+?[0-9 ()-]+$") || digits is < 7 or > 15) Error("phone", "Enter a valid phone number.");
+    if (string.IsNullOrWhiteSpace(request.Message) || request.Message.Trim().Length > 1000) Error("message", "Message is required (maximum 1,000 characters).");
+    if (request.PreferredContactMethod is not ("phone" or "whatsapp" or "email")) Error("preferredContactMethod", "Choose phone, WhatsApp or email.");
+    if (!request.Consent) Error("consent", "Consent is required.");
+    if (errors.Count > 0) return Results.ValidationProblem(errors);
+    var category = await db.ServiceCategories.SingleOrDefaultAsync(x => x.Slug == request.CategorySlug && x.IsPublished);
+    if (category is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["categorySlug"] = ["Choose a published category."] });
+    ServiceOffering? service = null;
+    if (!string.IsNullOrWhiteSpace(request.ServiceSlug))
+    {
+        service = await db.ServiceOfferings.SingleOrDefaultAsync(x => x.CategoryId == category.Id && x.Slug == request.ServiceSlug && x.IsPublished);
+        if (service is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["serviceSlug"] = ["Choose a service in the selected category."] });
+    }
+    var enquiry = new Enquiry { Name = request.Name.Trim(), Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim().ToLowerInvariant(),
+        Phone = request.Phone.Trim(), CategoryId = category.Id, ServiceId = service?.Id, PreferredContactMethod = request.PreferredContactMethod,
+        Message = request.Message.Trim(), ConsentAt = DateTimeOffset.UtcNow };
+    db.Enquiries.Add(enquiry); await db.SaveChangesAsync();
+    return Results.Created($"/api/v1/enquiries/{enquiry.Id}", new { enquiryId = enquiry.Id, enquiry.Status, receivedAt = enquiry.CreatedAt,
+        message = "Your enquiry has been received. The SMP team will contact you using your preferred method." });
+}).AllowAnonymous().RequireRateLimiting("public-enquiry").WithTags("Enquiries");
+
+var adminEnquiries = app.MapGroup("/api/v1/admin/enquiries").RequireAuthorization(Permissions.ManageEnquiries).WithTags("Enquiry administration");
+adminEnquiries.MapGet("/", async (string? status, string? search, int? page, int? pageSize, SmpDbContext db) =>
+{
+    var q = db.Enquiries.AsNoTracking().AsQueryable();
+    if (!string.IsNullOrWhiteSpace(status)) q = q.Where(x => x.Status == status);
+    if (!string.IsNullOrWhiteSpace(search)) { var term = search.Trim(); q = q.Where(x => x.Name.Contains(term) || x.Phone.Contains(term) || (x.Email != null && x.Email.Contains(term)); }
+    var p = Math.Max(1, page ?? 1); var size = Math.Clamp(pageSize ?? 25, 1, 100); var total = await q.CountAsync();
+    var rows = await q.OrderByDescending(x => x.CreatedAt).Skip((p - 1) * size).Take(size)
+        .Join(db.ServiceCategories.AsNoTracking(), e => e.CategoryId, c => c.Id, (e,c) => new { e.Id, e.Name, e.Email, e.Phone, categorySlug = c.Slug, categoryName = c.NameEn, e.ServiceId, e.PreferredContactMethod, e.Message, e.Status, e.ConsentAt, e.CreatedAt, e.UpdatedAt, e.InternalNotes }).ToListAsync();
+    return Results.Ok(new { items = rows, page = p, pageSize = size, total });
+});
+adminEnquiries.MapPatch("/{id:guid}", async (Guid id, UpdateEnquiryRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (!EnquiryStatuses.All.Contains(request.Status)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = ["Unknown enquiry status."] });
+    if (request.InternalNotes?.Length > 4000) return Results.ValidationProblem(new Dictionary<string, string[]> { ["internalNotes"] = ["Notes are limited to 4,000 characters."] });
+    var e = await db.Enquiries.SingleOrDefaultAsync(x => x.Id == id); if (e is null) return Results.NotFound();
+    var previous = e.Status; e.Status = request.Status; e.InternalNotes = request.InternalNotes?.Trim(); e.UpdatedAt = DateTimeOffset.UtcNow;
+    db.AuditLogs.Add(new AuditLog { ActorUserId = ActorId(principal), Action = "enquiry.updated", EntityType = "enquiry", EntityId = id.ToString(), Details = System.Text.Json.JsonSerializer.Serialize(new { from = previous, to = e.Status }) });
+    await db.SaveChangesAsync(); return Results.Ok(new { e.Id, e.Status, e.InternalNotes, e.UpdatedAt });
+});
+
+var adminUsers = app.MapGroup("/api/v1/admin/users").RequireAuthorization(Permissions.ManageUsers).WithTags("User administration");
+adminUsers.MapGet("/", async (string? search, SmpDbContext db) =>
+{
+    var q = db.AdminUsers.AsNoTracking().AsQueryable();
+    if (!string.IsNullOrWhiteSpace(search)) { var term = search.Trim(); q = q.Where(x => x.FullName.Contains(term) || x.Email.Contains(term)); }
+    return Results.Ok(await q.OrderBy(x => x.FullName).Select(x => new { x.Id, x.FullName, x.Email, x.Role, status = x.IsActive ? "active" : "inactive", x.CreatedAt, x.UpdatedAt, x.LastLoginAt }).ToListAsync());
+});
+adminUsers.MapPost("/", async (CreateAdminUserRequest request, SmpDbContext db, PasswordHasher<AdminUser> hasher, ClaimsPrincipal principal) =>
+{
+    var name = request.FullName?.Trim() ?? ""; var email = request.Email?.Trim().ToLowerInvariant() ?? "";
+    if (name.Length is < 2 or > 120 || !new EmailAddressAttribute().IsValid(email) || request.Password.Length < 12 || !Permissions.IsKnownRole(request.Role))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = ["Name, email, role or password does not meet policy; passwords must be at least 12 characters."] });
+    if (request.Role == "super_admin" && !principal.HasClaim("permission", Permissions.ManageRoles)) return Results.Forbid();
+    if (await db.AdminUsers.AnyAsync(x => x.Email == email)) return Results.Conflict(new { error = "Email already exists." });
+    var user = new AdminUser { FullName = name, Email = email, Role = request.Role, PasswordHash = "pending" }; user.PasswordHash = hasher.HashPassword(user, request.Password);
+    db.AdminUsers.Add(user); db.AuditLogs.Add(new AuditLog { ActorUserId = ActorId(principal), Action = "admin_user.created", EntityType = "admin_user", EntityId = user.Id.ToString(), Details = System.Text.Json.JsonSerializer.Serialize(new { user.Email, user.Role }) });
+    await db.SaveChangesAsync(); return Results.Created($"/api/v1/admin/users/{user.Id}", new { user.Id, user.FullName, user.Email, user.Role });
+});
+adminUsers.MapPatch("/{id:guid}/status", async (Guid id, SetUserStatusRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var actor = ActorId(principal); if (actor == id) return Results.Conflict(new { error = "You cannot deactivate your own account." });
+    var user = await db.AdminUsers.SingleOrDefaultAsync(x => x.Id == id); if (user is null) return Results.NotFound();
+    if (user.Role == "super_admin" && !request.IsActive && await db.AdminUsers.CountAsync(x => x.Role == "super_admin" && x.IsActive) <= 1)
+        return Results.Conflict(new { error = "At least one active Super Admin must remain." });
+    user.IsActive = request.IsActive; user.UpdatedAt = DateTimeOffset.UtcNow;
+    db.AuditLogs.Add(new AuditLog { ActorUserId = actor, Action = "admin_user.status_changed", EntityType = "admin_user", EntityId = id.ToString(), Details = System.Text.Json.JsonSerializer.Serialize(new { user.IsActive }) });
+    await db.SaveChangesAsync(); return Results.Ok(new { user.Id, status = user.IsActive ? "active" : "inactive" });
+});
+
+app.MapPost("/api/v1/admin/bootstrap", () => Results.NotFound()).AllowAnonymous(); // Bootstrap is performed only from environment configuration during startup.
+await BootstrapAsync(app);
+app.Run();
+
+static Guid? ActorId(ClaimsPrincipal principal) => Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var id) ? id : null;
+
+static async Task BootstrapAsync(WebApplication app)
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<SmpDbContext>();
+    if (await db.Database.CanConnectAsync())
+    {
+        await SeedCatalogAsync(db);
+        var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var email = config["BootstrapAdmin:Email"]?.Trim().ToLowerInvariant();
+        var password = config["BootstrapAdmin:Password"];
+        if (!string.IsNullOrWhiteSpace(email) && !string.IsNullOrWhiteSpace(password) && !await db.AdminUsers.AnyAsync())
+        {
+            var hasher = scope.ServiceProvider.GetRequiredService<PasswordHasher<AdminUser>>();
+            var admin = new AdminUser { Email = email, FullName = config["BootstrapAdmin:FullName"] ?? "SMP Administrator", Role = "super_admin", PasswordHash = "pending" };
+            admin.PasswordHash = hasher.HashPassword(admin, password);
+            db.AdminUsers.Add(admin); await db.SaveChangesAsync();
+        }
+    }
+}
+static async Task SeedCatalogAsync(SmpDbContext db)
+{
+    var rows = new (string slug,string en,string ml,string summaryEn,string summaryMl)[]
+    {
+        ("insurance-services","Insurance Services","ഇൻഷുറൻസ് സേവനങ്ങൾ","Health, Life, General and Vehicle Insurance.","ആരോഗ്യ, ജീവൻ, ജനറൽ, വാഹന ഇൻഷുറൻസ്."),
+        ("banking-financial-services","Banking & Financial Services","ബാങ്കിംഗ്, ധനകാര്യ സേവനങ്ങൾ","Micro ATM, AEPS, Aadhaar Pay and Money Transfer.","മൈക്രോ എടിഎം, AEPS, ആധാർ പേ, പണ കൈമാറ്റം."),
+        ("telecom-recharge-services","Telecom & Recharge Services","ടെലികോം, റീചാർജ് സേവനങ്ങൾ","Mobile/DTH Recharge, SIM Activation, MNP and QR Activation.","മൊബൈൽ/DTH റീചാർജ്, സിം ആക്ടിവേഷൻ, MNP, QR ആക്ടിവേഷൻ."),
+        ("digital-online-services","Digital & Online Services","ഡിജിറ്റൽ, ഓൺലൈൻ സേവനങ്ങൾ","Printing and Online Services.","പ്രിന്റിംഗ്, ഓൺലൈൻ സേവനങ്ങൾ."),
+        ("travel-ticket-booking","Travel & Ticket Booking","യാത്ര, ടിക്കറ്റ് ബുക്കിംഗ്","Air, Bus and Train Ticket Booking.","വിമാന, ബസ്, ട്രെയിൻ ടിക്കറ്റ് ബുക്കിംഗ്."),
+        ("hospitality-accommodation","Hospitality & Accommodation","ആതിഥ്യം, താമസസൗകര്യം","Resorts, Homestays, Houseboats, Tree Houses, Villas and Rooms.","റിസോർട്ടുകൾ, ഹോംസ്റ്റേകൾ, ഹൗസ്‌ബോട്ടുകൾ, ട്രീ ഹൗസുകൾ, വില്ലകൾ, മുറികൾ."),
+        ("photography-event-management","Photography & Event Management","ഫോട്ടോഗ്രഫി, ഇവന്റ് മാനേജ്മെന്റ്","Photography, Videography, Event Management and Live Streaming.","ഫോട്ടോഗ്രഫി, വീഡിയോഗ്രഫി, ഇവന്റ് മാനേജ്മെന്റ്, ലൈവ് സ്ട്രീമിംഗ്."),
+        ("technical-engineering-services","Technical & Engineering Services","സാങ്കേതിക, എഞ്ചിനീയറിംഗ് സേവനങ്ങൾ","Survey, Installation, Device Configuration and Engine Overhauling/Rebuilding.","സർവേ, ഇൻസ്റ്റാളേഷൻ, ഉപകരണ ക്രമീകരണം, എൻജിൻ ഓവർഹാളിംഗ്/റീബിൽഡിംഗ്."),
+        ("transportation-tourism","Transportation & Tourism","ഗതാഗതം, ടൂറിസം","Tourist Bus, Taxi and Tour Guide Services.","ടൂറിസ്റ്റ് ബസ്, ടാക്സി, ടൂർ ഗൈഡ് സേവനങ്ങൾ."),
+        ("brokerage-other-services","Brokerage & Other Services","ബ്രോക്കറേജ്, മറ്റ് സേവനങ്ങൾ","Brokerage and additional services.","ബ്രോക്കറേജ്, അധിക സേവനങ്ങൾ.")
+    };
+    foreach (var x in rows)
+        if (!await db.ServiceCategories.AnyAsync(c => c.Slug == x.slug))
+            db.ServiceCategories.Add(new ServiceCategory { Slug=x.slug, NameEn=x.en, NameMl=x.ml, SummaryEn=x.summaryEn, SummaryMl=x.summaryMl, SortOrder=Array.IndexOf(rows,x)+1, IsPublished=true });
+    await db.SaveChangesAsync();
+}
+
+public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbContext(options)
+{
+    public DbSet<AdminUser> AdminUsers => Set<AdminUser>(); public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
+    public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<AdminUser>().ToTable("admin_users").HasIndex(x=>x.Email).IsUnique();
+        b.Entity<AdminUser>().Property(x=>x.Email).HasMaxLength(254); b.Entity<AdminUser>().Property(x=>x.FullName).HasMaxLength(120);
+        b.Entity<ServiceCategory>().ToTable("service_categories").HasIndex(x=>x.Slug).IsUnique();
+        b.Entity<ServiceOffering>().ToTable("service_offerings").HasIndex(x=>new{x.CategoryId,x.Slug}).IsUnique();
+        b.Entity<ServiceOffering>().HasOne(x=>x.Category).WithMany(x=>x.Services).HasForeignKey(x=>x.CategoryId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<Enquiry>().ToTable("enquiries").HasIndex(x=>new{x.Status,x.CreatedAt});
+        b.Entity<AuditLog>().ToTable("audit_logs").HasIndex(x=>x.CreatedAt);
+        b.Entity<AuditLog>().Property(x=>x.Details).HasColumnType("jsonb");
+    }
+}
+public sealed class AdminUser { public Guid Id {get;set;}=Guid.NewGuid(); public required string Email {get;set;} public required string FullName {get;set;} public required string PasswordHash {get;set;} public string Role {get;set;}="content_editor"; public bool IsActive {get;set;}=true; public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset? LastLoginAt {get;set;} }
+public sealed class ServiceCategory { public Guid Id {get;set;}=Guid.NewGuid(); public required string Slug {get;set;} public required string NameEn {get;set;} public required string NameMl {get;set;} public required string SummaryEn {get;set;} public required string SummaryMl {get;set;} public bool IsPublished {get;set;}=true; public int SortOrder {get;set;} public List<ServiceOffering> Services {get;set;}=[]; }
+public sealed class ServiceOffering { public Guid Id {get;set;}=Guid.NewGuid(); public Guid CategoryId {get;set;} public ServiceCategory? Category {get;set;} public required string Slug {get;set;} public required string NameEn {get;set;} public required string NameMl {get;set;} public bool IsPublished {get;set;}=true; public int SortOrder {get;set;} }
+public static class EnquiryStatuses { public static readonly string[] All=["new","in_progress","awaiting_customer","resolved","closed"]; }
+public sealed class Enquiry { public Guid Id {get;set;}=Guid.NewGuid(); public required string Name {get;set;} public string? Email {get;set;} public required string Phone {get;set;} public Guid CategoryId {get;set;} public Guid? ServiceId {get;set;} public required string PreferredContactMethod {get;set;} public required string Message {get;set;} public string Status {get;set;}="new"; public DateTimeOffset ConsentAt {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public string? InternalNotes {get;set;} }
+public sealed class AuditLog { public Guid Id {get;set;}=Guid.NewGuid(); public Guid? ActorUserId {get;set;} public required string Action {get;set;} public required string EntityType {get;set;} public required string EntityId {get;set;} public string? Details {get;set;} public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; }
+public static class Permissions
+{
+    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management";
+    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent];
+    public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent], "content_editor"=>[ViewContent], _=>[] };
+    public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
+}
+public sealed record LoginRequest(string Email,string Password);
+public sealed record CreateAdminUserRequest(string FullName,string Email,string Password,string Role);
+public sealed record SetUserStatusRequest(bool IsActive);
+public sealed record SubmitEnquiryRequest(string Name,string? Email,string Phone,string CategorySlug,string? ServiceSlug,string PreferredContactMethod,string Message,bool Consent);
+public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
