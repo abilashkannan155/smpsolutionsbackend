@@ -1,5 +1,5 @@
--- Persistent refresh-session storage foundation.
--- This migration intentionally adds schema only; no refresh endpoint is enabled by it.
+-- Persistent refresh-session storage for hashed refresh tokens, rotation and revocation.
+-- The API enforces atomic rotation, replay detection and Origin validation.
 CREATE TABLE IF NOT EXISTS auth_sessions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
