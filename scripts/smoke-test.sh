@@ -96,6 +96,17 @@ echo "API startup and request log:"
 cat /tmp/smp-api.log
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
 
+# Category, service, role and audit administration workflows.
+roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
+test "$(printf '%s' "$roles" | jq 'length')" -eq 3
+updated_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management","view_audit_logs"]}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions update"
+test "$(printf '%s' "$updated_role" | jq '.permissions | length')" -eq 2
+roles_after="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions persisted"
+test "$(printf '%s' "$roles_after" | jq '[.[] | select(.role == "content_editor")][0].permissions | length')" -eq 2
+
 # Role isolation and stale-token invalidation.
 created_editor="$(request POST http://127.0.0.1:5080/api/v1/admin/users/ '{"fullName":"CI Content Editor","email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!","role":"content_editor"}' "$token")"
 expect_status 201 "$(cat /tmp/smp-last-http-code)" "content editor creation"
@@ -116,17 +127,6 @@ expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor relogin after
 editor_new_token="$(printf '%s' "$editor_relogin" | jq -r '.accessToken')"
 request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_new_token" >/dev/null
 expect_status 403 "$(cat /tmp/smp-last-http-code)" "revoked permission denied after relogin"
-
-# Category, service, role and audit administration workflows.
-roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
-test "$(printf '%s' "$roles" | jq 'length')" -eq 3
-updated_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management","view_audit_logs"]}' "$token")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions update"
-test "$(printf '%s' "$updated_role" | jq '.permissions | length')" -eq 2
-roles_after="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions persisted"
-test "$(printf '%s' "$roles_after" | jq '[.[] | select(.role == "content_editor")][0].permissions | length')" -eq 2
 
 forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
 expect_status 400 "$(cat /tmp/smp-last-http-code)" "restricted role permission denial"
