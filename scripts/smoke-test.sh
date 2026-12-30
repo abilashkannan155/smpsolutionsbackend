@@ -95,6 +95,28 @@ expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous admin denial"
 echo "API startup and request log:"
 cat /tmp/smp-api.log
 echo "SMP backend smoke tests passed: ready, 10 seeded categories, login, profile, public enquiry, protected list/update, and anonymous denial."
+
+# Role isolation and stale-token invalidation.
+created_editor="$(request POST http://127.0.0.1:5080/api/v1/admin/users/ '{"fullName":"CI Content Editor","email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!","role":"content_editor"}' "$token")"
+expect_status 201 "$(cat /tmp/smp-last-http-code)" "content editor creation"
+editor_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor login"
+editor_token="$(printf '%s' "$editor_login" | jq -r '.accessToken')"
+test -n "$editor_token"
+request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$editor_token" >/dev/null
+expect_status 403 "$(cat /tmp/smp-last-http-code)" "content editor role administration denial"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor permitted audit log access"
+request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["view_content_management"]}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor permission revocation"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "stale token invalidation after permission change"
+editor_relogin="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-editor@example.test","password":"Ci-Editor-Strong-Password-123!"}')"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor relogin after permission change"
+editor_new_token="$(printf '%s' "$editor_relogin" | jq -r '.accessToken')"
+request GET http://127.0.0.1:5080/api/v1/admin/audit-logs "" "$editor_new_token" >/dev/null
+expect_status 403 "$(cat /tmp/smp-last-http-code)" "revoked permission denied after relogin"
+
 # Category, service, role and audit administration workflows.
 roles="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "role catalogue"
