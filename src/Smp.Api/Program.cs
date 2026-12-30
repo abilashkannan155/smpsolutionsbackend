@@ -522,10 +522,18 @@ static async Task BootstrapAsync(WebApplication app)
 }
 static async Task SeedRolePermissionsAsync(SmpDbContext db)
 {
+    // Ensure every built-in role has its baseline permissions even when a prior
+    // deployment seeded only a partial set. Preserve additional administrator-configured permissions.
+    var existing = await db.RolePermissions.AsNoTracking()
+        .Select(x => new { x.Role, x.Permission }).ToListAsync();
+    var existingKeys = existing.Select(x => $"{x.Role}:{x.Permission}").ToHashSet(StringComparer.Ordinal);
     foreach (var role in Permissions.Roles)
     {
-        if (await db.RolePermissions.AnyAsync(x => x.Role == role)) continue;
-        db.RolePermissions.AddRange(Permissions.ForRole(role).Select(permission => new RolePermission { Role = role, Permission = permission }));
+        foreach (var permission in Permissions.ForRole(role))
+        {
+            if (existingKeys.Add($"{role}:{permission}"))
+                db.RolePermissions.Add(new RolePermission { Role = role, Permission = permission });
+        }
     }
     await db.SaveChangesAsync();
 }
