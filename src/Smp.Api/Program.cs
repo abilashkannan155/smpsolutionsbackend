@@ -352,6 +352,12 @@ adminGallery.MapGet("/", async (SmpDbContext db) =>
     var setting = await db.WebsiteSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Key == "gallery.items");
     return Results.Ok(new { itemsJson = setting?.ValueJson ?? "[]", isPublic = setting?.IsPublic ?? false, updatedAt = setting?.UpdatedAt });
 });
+app.MapGet("/api/v1/gallery", async (SmpDbContext db) =>
+{
+    var setting = await db.WebsiteSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Key == "gallery.items" && x.IsPublic);
+    return Results.Ok(new { itemsJson = setting?.ValueJson ?? "[]" });
+}).AllowAnonymous().WithTags("Public gallery");
+
 adminGallery.MapPut("/", async (SaveGalleryRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
 {
     if (string.IsNullOrWhiteSpace(request.ItemsJson) || request.ItemsJson.Length > 100000 || !IsJson(request.ItemsJson))
