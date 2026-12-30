@@ -65,6 +65,8 @@ catalogue="$(request GET http://127.0.0.1:5080/api/v1/catalog/categories)"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "catalogue"
 category_count="$(printf '%s' "$catalogue" | jq 'length')"
 test "$category_count" -eq 10
+service_count="$(printf '%s' "$catalogue" | jq '[.[].services[]] | length')"
+test "$service_count" -eq 39
 
 login="$(request POST http://127.0.0.1:5080/api/v1/auth/login '{"email":"ci-admin@example.test","password":"Ci-Only-Strong-Password-123!"}')"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "login"
