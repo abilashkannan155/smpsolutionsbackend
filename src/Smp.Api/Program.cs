@@ -312,7 +312,12 @@ adminUsers.MapPatch("/{id:guid}/role", async (Guid id, SetUserRoleRequest reques
         return Results.Conflict(new { error = "At least one active Super Admin must remain." });
     if (request.Role == "super_admin" && !principal.HasClaim("permission", Permissions.ManageRoles)) return Results.Forbid();
     var previous = user.Role; user.Role = request.Role; user.UpdatedAt = DateTimeOffset.UtcNow;
-    AddAudit(db, principal, "admin_user.role_changed", "admin_user", id.ToString(), new { from = previous, to = user.Role }); await db.SaveChangesAsync();
+    var revokedAt = DateTimeOffset.UtcNow;
+    await db.AuthSessions.Where(x => x.UserId == id && x.RevokedAt == null)
+        .ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.RevokedAt, revokedAt)
+            .SetProperty(x => x.RevokeReason, "role_changed"));
+    AddAudit(db, principal, "admin_user.role_changed", "admin_user", id.ToString(), new { from = previous, to = user.Role, sessionsRevoked = true }); await db.SaveChangesAsync();
     var effectivePermissions = await db.RolePermissions.AsNoTracking().Where(x => x.Role == user.Role).Select(x => x.Permission).OrderBy(x => x).ToArrayAsync();
     return Results.Ok(new { user.Id, user.Role, permissions = effectivePermissions });
 }).RequireAuthorization(Permissions.ManageRoles);
