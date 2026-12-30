@@ -64,12 +64,22 @@ builder.Services.AddRateLimiter(o =>
                 QueueLimit = 0,
                 AutoReplenishment = true
             }));
+    o.AddPolicy("auth", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
     o.RejectionStatusCode = 429;
 });
 builder.Services.AddCors(o => o.AddPolicy("website", p =>
 {
     var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-    if (origins.Length > 0) p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();
+    if (origins.Length > 0) p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod().AllowCredentials();
 }));
 var app = builder.Build();
 app.UseHttpsRedirection(); app.UseCors("website"); app.UseRateLimiter(); app.UseAuthentication(); app.UseAuthorization();
@@ -80,7 +90,7 @@ app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
 app.MapGet("/health/ready", async (SmpDbContext db, CancellationToken ct) =>
     await db.Database.CanConnectAsync(ct) ? Results.Ok(new { status = "ready" }) : Results.Problem("Database unavailable.", statusCode: 503));
 
-app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, PasswordHasher<AdminUser> hasher) =>
+app.MapPost("/api/v1/auth/login", async (LoginRequest request, HttpContext context, SmpDbContext db, PasswordHasher<AdminUser> hasher, AuthSessionService sessions) =>
 {
     if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["credentials"] = ["Email and password are required."] });
@@ -89,6 +99,8 @@ app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, 
     if (user is null || !user.IsActive || hasher.VerifyHashedPassword(user, user.PasswordHash, request.Password) == PasswordVerificationResult.Failed)
         return Results.Problem("Invalid email or password.", statusCode: 401);
     user.LastLoginAt = DateTimeOffset.UtcNow; user.UpdatedAt = DateTimeOffset.UtcNow; await db.SaveChangesAsync();
+    var session = await sessions.CreateAsync(user, context.Connection.RemoteIpAddress?.ToString(), context.Request.Headers.UserAgent.ToString());
+    AuthRefreshCookie.Set(context, session.RawToken, session.Session.ExpiresAt, context.RequestServices.GetRequiredService<IConfiguration>());
     var expiry = DateTimeOffset.UtcNow.AddMinutes(30);
     var claims = new List<Claim> { new(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new(JwtRegisteredClaimNames.Email, user.Email), new("name", user.FullName), new("role", user.Role) };
     var effectivePermissions = await db.RolePermissions.AsNoTracking().Where(x => x.Role == user.Role).Select(x => x.Permission).ToListAsync();
@@ -97,7 +109,7 @@ app.MapPost("/api/v1/auth/login", async (LoginRequest request, SmpDbContext db, 
     var token = new JwtSecurityToken(issuer, audience, claims, DateTime.UtcNow, expiry.UtcDateTime, new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
     return Results.Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(token), tokenType = "Bearer", expiresAt = expiry,
         user = new { id = user.Id, user.FullName, user.Email, user.Role, permissions = effectivePermissions } });
-}).AllowAnonymous().WithTags("Authentication");
+}).AllowAnonymous().RequireRateLimiting("auth").WithTags("Authentication");
 
 app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, SmpDbContext db) =>
 {
