@@ -389,6 +389,36 @@ adminGallery.MapPut("/", async (SaveGalleryRequest request, SmpDbContext db, Cla
     return Results.Ok(new { setting.Key, setting.IsPublic, setting.UpdatedAt });
 });
 
+var adminTranslations = app.MapGroup("/api/v1/admin/translations").RequireAuthorization(Permissions.ViewContent).WithTags("Translation management");
+adminTranslations.MapGet("/", async (SmpDbContext db) =>
+{
+    var setting = await db.WebsiteSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Key == "site.translations");
+    return Results.Ok(new { valueJson = setting?.ValueJson ?? "{}", isPublic = setting?.IsPublic ?? false, updatedAt = setting?.UpdatedAt });
+});
+adminTranslations.MapPut("/", async (SaveTranslationRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (string.IsNullOrWhiteSpace(request.ValueJson) || request.ValueJson.Length > 100000 || !IsJson(request.ValueJson))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["valueJson"] = ["Provide a valid translation JSON object (maximum 100 KB)."] });
+    using var document = System.Text.Json.JsonDocument.Parse(request.ValueJson);
+    if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["valueJson"] = ["Translation content must be a JSON object."] });
+    var setting = await db.WebsiteSettings.SingleOrDefaultAsync(x => x.Key == "site.translations");
+    if (setting is null)
+    {
+        setting = new WebsiteSetting { Key = "site.translations", ValueJson = request.ValueJson, IsPublic = request.IsPublic };
+        db.WebsiteSettings.Add(setting);
+    }
+    else
+    {
+        setting.ValueJson = request.ValueJson;
+        setting.IsPublic = request.IsPublic;
+        setting.UpdatedAt = DateTimeOffset.UtcNow;
+    }
+    AddAudit(db, principal, "translations.updated", "translations", "site.translations", new { setting.IsPublic });
+    await db.SaveChangesAsync();
+    return Results.Ok(new { setting.Key, setting.IsPublic, setting.UpdatedAt });
+});
+
 var adminSettings = app.MapGroup("/api/v1/admin/settings").RequireAuthorization(Permissions.ManageSettings).WithTags("Website settings");
 adminSettings.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.WebsiteSettings.AsNoTracking().OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson, x.IsPublic, x.UpdatedAt }).ToListAsync()));
 adminSettings.MapPut("/{key}", async (string key, SaveWebsiteSettingRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
@@ -641,3 +671,4 @@ public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
 public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
 public sealed record SaveGalleryRequest(string ItemsJson, bool IsPublic);
+public sealed record SaveTranslationRequest(string ValueJson, bool IsPublic);
