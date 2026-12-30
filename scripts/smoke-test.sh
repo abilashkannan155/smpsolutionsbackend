@@ -12,7 +12,7 @@ export BootstrapAdmin__Email="ci-admin@example.test"
 export BootstrapAdmin__FullName="CI Administrator"
 export BootstrapAdmin__Password="Ci-Only-Strong-Password-123!"
 
-psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/001_initial.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/001_initial.sql\npsql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/002_content_and_settings.sql
 
 dotnet run --configuration Release --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
 api_pid=$!
@@ -121,3 +121,16 @@ test "$(printf '%s' "$audit" | jq '.total')" -ge 1
 
 request GET http://127.0.0.1:5080/api/v1/admin/categories/ >/dev/null
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "anonymous category denial"
+
+# Content pages and website settings.
+page="$(request PUT http://127.0.0.1:5080/api/v1/admin/content/pages/ci-home '{"title":"CI Home Page","contentJson":"{\"hero\":{\"heading\":\"Welcome to SMP\"}}","isPublished":true}' "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "content page save"
+public_page="$(request GET http://127.0.0.1:5080/api/v1/content/pages/ci-home)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "public content page"
+test "$(printf '%s' "$public_page" | jq -r '.title')" = "CI Home Page"
+
+request PUT http://127.0.0.1:5080/api/v1/admin/settings/site.brand '{"valueJson":"{\"companyName\":\"SMP Solutions & Retreats\"}","isPublic":true}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "website setting save"
+public_settings="$(request GET http://127.0.0.1:5080/api/v1/settings/public)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "public settings"
+test "$(printf '%s' "$public_settings" | jq '[.[] | select(.key == "site.brand")] | length')" -eq 1
