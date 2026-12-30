@@ -247,7 +247,28 @@ adminServices.MapDelete("/{id:guid}", async (Guid id, SmpDbContext db, ClaimsPri
 });
 
 var adminRoles = app.MapGroup("/api/v1/admin/roles").RequireAuthorization(Permissions.ManageRoles).WithTags("Role administration");
-adminRoles.MapGet("/", () => Results.Ok(new[] { new { role = "super_admin", permissions = Permissions.ForRole("super_admin") }, new { role = "admin", permissions = Permissions.ForRole("admin") }, new { role = "content_editor", permissions = Permissions.ForRole("content_editor") } }));
+adminRoles.MapGet("/", async (SmpDbContext db) =>
+{
+    var rows = await db.RolePermissions.AsNoTracking().OrderBy(x => x.Role).ThenBy(x => x.Permission).ToListAsync();
+    return Results.Ok(Permissions.Roles.Select(role => new { role, permissions = rows.Where(x => x.Role == role).Select(x => x.Permission).ToArray() }));
+});
+adminRoles.MapPut("/{role}/permissions", async (string role, UpdateRolePermissionsRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    role = role.Trim().ToLowerInvariant();
+    if (!Permissions.Roles.Contains(role)) return Results.NotFound();
+    if (role == "super_admin") return Results.Conflict(new { error = "Super Admin permissions cannot be reduced." });
+    var requested = request.Permissions?.Distinct(StringComparer.Ordinal).ToArray() ?? [];
+    if (requested.Any(x => !Permissions.All.Contains(x)) || requested.Length != (request.Permissions?.Length ?? 0))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["permissions"] = ["Choose unique supported permissions."] });
+    if (requested.Contains(Permissions.ManageRoles) || requested.Contains(Permissions.ManageUsers) || requested.Contains(Permissions.ManageSettings))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["permissions"] = ["Admin-managed roles cannot receive role, user or website-settings administration privileges."] });
+    var existing = await db.RolePermissions.Where(x => x.Role == role).ToListAsync();
+    db.RolePermissions.RemoveRange(existing);
+    db.RolePermissions.AddRange(requested.Select(permission => new RolePermission { Role = role, Permission = permission }));
+    AddAudit(db, principal, "role.permissions_updated", "role", role, new { permissions = requested });
+    await db.SaveChangesAsync();
+    return Results.Ok(new { role, permissions = requested });
+});
 adminUsers.MapPatch("/{id:guid}/role", async (Guid id, SetUserRoleRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
 {
     if (!Permissions.IsKnownRole(request.Role)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["role"] = ["Unknown role."] });
@@ -512,6 +533,7 @@ public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
 public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
 public sealed record SetUserRoleRequest(string Role);
+public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
 public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
