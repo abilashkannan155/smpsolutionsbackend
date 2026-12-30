@@ -541,6 +541,5 @@ public sealed record SaveCategoryRequest(string Slug, string NameEn, string Name
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
 public sealed record SetUserRoleRequest(string Role);
 public sealed record UpdateRolePermissionsRequest(string[] Permissions);
-public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
 public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
