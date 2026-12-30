@@ -179,8 +179,102 @@ adminUsers.MapPatch("/{id:guid}/status", async (Guid id, SetUserStatusRequest re
     await db.SaveChangesAsync(); return Results.Ok(new { user.Id, status = user.IsActive ? "active" : "inactive" });
 });
 
+
+var adminCategories = app.MapGroup("/api/v1/admin/categories").RequireAuthorization(Permissions.ManageCategories).WithTags("Category administration");
+adminCategories.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.ServiceCategories.AsNoTracking().OrderBy(x => x.SortOrder).ThenBy(x => x.NameEn).Select(x => new { x.Id, x.Slug, x.NameEn, x.NameMl, x.SummaryEn, x.SummaryMl, x.IsPublished, x.SortOrder }).ToListAsync()));
+adminCategories.MapPost("/", async (SaveCategoryRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var slug = request.Slug?.Trim().ToLowerInvariant() ?? "";
+    if (!System.Text.RegularExpressions.Regex.IsMatch(slug, "^[a-z0-9]+(?:-[a-z0-9]+)*$") || !ValidText(request.NameEn, 160) || !ValidText(request.NameMl, 160) || !ValidText(request.SummaryEn, 1000) || !ValidText(request.SummaryMl, 1000) || request.SortOrder < 0)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["category"] = ["Provide a valid slug, bilingual names and summaries, and non-negative sort order."] });
+    if (await db.ServiceCategories.AnyAsync(x => x.Slug == slug)) return Results.Conflict(new { error = "Category slug already exists." });
+    var item = new ServiceCategory { Slug = slug, NameEn = request.NameEn.Trim(), NameMl = request.NameMl.Trim(), SummaryEn = request.SummaryEn.Trim(), SummaryMl = request.SummaryMl.Trim(), IsPublished = request.IsPublished, SortOrder = request.SortOrder };
+    db.ServiceCategories.Add(item); AddAudit(db, principal, "category.created", "service_category", item.Id.ToString(), new { item.Slug }); await db.SaveChangesAsync();
+    return Results.Created($"/api/v1/admin/categories/{item.Id}", new { item.Id, item.Slug });
+});
+adminCategories.MapPut("/{id:guid}", async (Guid id, SaveCategoryRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var item = await db.ServiceCategories.SingleOrDefaultAsync(x => x.Id == id); if (item is null) return Results.NotFound();
+    var slug = request.Slug?.Trim().ToLowerInvariant() ?? "";
+    if (!System.Text.RegularExpressions.Regex.IsMatch(slug, "^[a-z0-9]+(?:-[a-z0-9]+)*$") || !ValidText(request.NameEn, 160) || !ValidText(request.NameMl, 160) || !ValidText(request.SummaryEn, 1000) || !ValidText(request.SummaryMl, 1000) || request.SortOrder < 0)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["category"] = ["Provide valid bilingual category fields and sort order."] });
+    if (await db.ServiceCategories.AnyAsync(x => x.Id != id && x.Slug == slug)) return Results.Conflict(new { error = "Category slug already exists." });
+    item.Slug = slug; item.NameEn = request.NameEn.Trim(); item.NameMl = request.NameMl.Trim(); item.SummaryEn = request.SummaryEn.Trim(); item.SummaryMl = request.SummaryMl.Trim(); item.IsPublished = request.IsPublished; item.SortOrder = request.SortOrder;
+    AddAudit(db, principal, "category.updated", "service_category", id.ToString(), new { item.Slug }); await db.SaveChangesAsync(); return Results.Ok(new { item.Id, item.Slug, item.IsPublished });
+});
+adminCategories.MapDelete("/{id:guid}", async (Guid id, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var item = await db.ServiceCategories.SingleOrDefaultAsync(x => x.Id == id); if (item is null) return Results.NotFound();
+    if (await db.Enquiries.AnyAsync(x => x.CategoryId == id)) return Results.Conflict(new { error = "Category has enquiries; unpublish it instead of deleting it." });
+    db.ServiceCategories.Remove(item); AddAudit(db, principal, "category.deleted", "service_category", id.ToString(), new { item.Slug }); await db.SaveChangesAsync(); return Results.NoContent();
+});
+
+var adminServices = app.MapGroup("/api/v1/admin/services").RequireAuthorization(Permissions.ManageServices).WithTags("Service administration");
+adminServices.MapGet("/", async (Guid? categoryId, SmpDbContext db) =>
+{
+    var q = db.ServiceOfferings.AsNoTracking().AsQueryable(); if (categoryId.HasValue) q = q.Where(x => x.CategoryId == categoryId.Value);
+    return Results.Ok(await q.OrderBy(x => x.Category!.SortOrder).ThenBy(x => x.SortOrder).Select(x => new { x.Id, x.CategoryId, categorySlug = x.Category!.Slug, x.Slug, x.NameEn, x.NameMl, x.IsPublished, x.SortOrder }).ToListAsync());
+});
+adminServices.MapPost("/", async (SaveServiceRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var slug = request.Slug?.Trim().ToLowerInvariant() ?? "";
+    if (!Guid.TryParse(request.CategoryId, out var categoryId) || !System.Text.RegularExpressions.Regex.IsMatch(slug, "^[a-z0-9]+(?:-[a-z0-9]+)*$") || !ValidText(request.NameEn, 160) || !ValidText(request.NameMl, 160) || request.SortOrder < 0)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["service"] = ["Provide a valid category, slug, bilingual names and sort order."] });
+    if (!await db.ServiceCategories.AnyAsync(x => x.Id == categoryId)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["categoryId"] = ["Category does not exist."] });
+    if (await db.ServiceOfferings.AnyAsync(x => x.CategoryId == categoryId && x.Slug == slug)) return Results.Conflict(new { error = "Service slug already exists in this category." });
+    var item = new ServiceOffering { CategoryId = categoryId, Slug = slug, NameEn = request.NameEn.Trim(), NameMl = request.NameMl.Trim(), IsPublished = request.IsPublished, SortOrder = request.SortOrder };
+    db.ServiceOfferings.Add(item); AddAudit(db, principal, "service.created", "service_offering", item.Id.ToString(), new { item.Slug, item.CategoryId }); await db.SaveChangesAsync();
+    return Results.Created($"/api/v1/admin/services/{item.Id}", new { item.Id, item.Slug });
+});
+adminServices.MapPut("/{id:guid}", async (Guid id, SaveServiceRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var item = await db.ServiceOfferings.SingleOrDefaultAsync(x => x.Id == id); if (item is null) return Results.NotFound();
+    var slug = request.Slug?.Trim().ToLowerInvariant() ?? "";
+    if (!Guid.TryParse(request.CategoryId, out var categoryId) || !System.Text.RegularExpressions.Regex.IsMatch(slug, "^[a-z0-9]+(?:-[a-z0-9]+)*$") || !ValidText(request.NameEn, 160) || !ValidText(request.NameMl, 160) || request.SortOrder < 0)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["service"] = ["Provide valid service fields and sort order."] });
+    if (!await db.ServiceCategories.AnyAsync(x => x.Id == categoryId)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["categoryId"] = ["Category does not exist."] });
+    if (await db.ServiceOfferings.AnyAsync(x => x.Id != id && x.CategoryId == categoryId && x.Slug == slug)) return Results.Conflict(new { error = "Service slug already exists in this category." });
+    item.CategoryId = categoryId; item.Slug = slug; item.NameEn = request.NameEn.Trim(); item.NameMl = request.NameMl.Trim(); item.IsPublished = request.IsPublished; item.SortOrder = request.SortOrder;
+    AddAudit(db, principal, "service.updated", "service_offering", id.ToString(), new { item.Slug, item.CategoryId }); await db.SaveChangesAsync(); return Results.Ok(new { item.Id, item.Slug, item.IsPublished });
+});
+adminServices.MapDelete("/{id:guid}", async (Guid id, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    var item = await db.ServiceOfferings.SingleOrDefaultAsync(x => x.Id == id); if (item is null) return Results.NotFound();
+    if (await db.Enquiries.AnyAsync(x => x.ServiceId == id)) return Results.Conflict(new { error = "Service has enquiries; unpublish it instead of deleting it." });
+    db.ServiceOfferings.Remove(item); AddAudit(db, principal, "service.deleted", "service_offering", id.ToString(), new { item.Slug }); await db.SaveChangesAsync(); return Results.NoContent();
+});
+
+var adminRoles = app.MapGroup("/api/v1/admin/roles").RequireAuthorization(Permissions.ManageRoles).WithTags("Role administration");
+adminRoles.MapGet("/", () => Results.Ok(new[] { new { role = "super_admin", permissions = Permissions.ForRole("super_admin") }, new { role = "admin", permissions = Permissions.ForRole("admin") }, new { role = "content_editor", permissions = Permissions.ForRole("content_editor") } }));
+adminUsers.MapPatch("/{id:guid}/role", async (Guid id, SetUserRoleRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (!Permissions.IsKnownRole(request.Role)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["role"] = ["Unknown role."] });
+    var user = await db.AdminUsers.SingleOrDefaultAsync(x => x.Id == id); if (user is null) return Results.NotFound();
+    if (user.Id == ActorId(principal) && request.Role != "super_admin") return Results.Conflict(new { error = "You cannot downgrade your own account." });
+    if (user.Role == "super_admin" && request.Role != "super_admin" && user.IsActive && await db.AdminUsers.CountAsync(x => x.Role == "super_admin" && x.IsActive) <= 1)
+        return Results.Conflict(new { error = "At least one active Super Admin must remain." });
+    if (request.Role == "super_admin" && !principal.HasClaim("permission", Permissions.ManageRoles)) return Results.Forbid();
+    var previous = user.Role; user.Role = request.Role; user.UpdatedAt = DateTimeOffset.UtcNow;
+    AddAudit(db, principal, "admin_user.role_changed", "admin_user", id.ToString(), new { from = previous, to = user.Role }); await db.SaveChangesAsync();
+    return Results.Ok(new { user.Id, user.Role, permissions = Permissions.ForRole(user.Role) });
+});
+app.MapGet("/api/v1/admin/audit-logs", async (string? action, string? entityType, int? page, int? pageSize, SmpDbContext db) =>
+{
+    var q = db.AuditLogs.AsNoTracking().AsQueryable();
+    if (!string.IsNullOrWhiteSpace(action)) q = q.Where(x => x.Action == action);
+    if (!string.IsNullOrWhiteSpace(entityType)) q = q.Where(x => x.EntityType == entityType);
+    var p = Math.Max(1, page ?? 1); var size = Math.Clamp(pageSize ?? 25, 1, 100); var total = await q.CountAsync();
+    var rows = await q.OrderByDescending(x => x.CreatedAt).Skip((p - 1) * size).Take(size).Select(x => new { x.Id, x.ActorUserId, x.Action, x.EntityType, x.EntityId, x.Details, x.CreatedAt }).ToListAsync();
+    return Results.Ok(new { items = rows, page = p, pageSize = size, total });
+}).RequireAuthorization(Permissions.ManageRoles).WithTags("Audit administration");
+
 await BootstrapAsync(app);
 app.Run();
+
+
+static bool ValidText(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
+static void AddAudit(SmpDbContext db, ClaimsPrincipal principal, string action, string entityType, string entityId, object details) =>
+    db.AuditLogs.Add(new AuditLog { ActorUserId = ActorId(principal), Action = action, EntityType = entityType, EntityId = entityId, Details = System.Text.Json.JsonSerializer.Serialize(details) });
 
 static Guid? ActorId(ClaimsPrincipal principal) => Guid.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var id) ? id : null;
 
@@ -341,3 +435,7 @@ public sealed record CreateAdminUserRequest(string FullName,string Email,string 
 public sealed record SetUserStatusRequest(bool IsActive);
 public sealed record SubmitEnquiryRequest(string Name,string? Email,string Phone,string CategorySlug,string? ServiceSlug,string PreferredContactMethod,string Message,bool Consent);
 public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
+
+public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
+public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
+public sealed record SetUserRoleRequest(string Role);
