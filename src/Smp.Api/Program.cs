@@ -346,6 +346,43 @@ app.MapGet("/api/v1/content/pages/{slug}", async (string slug, SmpDbContext db) 
     return page is null ? Results.NotFound() : Results.Ok(new { page.Slug, page.Title, contentJson = page.ContentJson, page.UpdatedAt });
 }).AllowAnonymous().WithTags("Public content");
 
+var adminGallery = app.MapGroup("/api/v1/admin/gallery").RequireAuthorization(Permissions.ManageGallery).WithTags("Gallery management");
+adminGallery.MapGet("/", async (SmpDbContext db) =>
+{
+    var setting = await db.WebsiteSettings.AsNoTracking().SingleOrDefaultAsync(x => x.Key == "gallery.items");
+    return Results.Ok(new { itemsJson = setting?.ValueJson ?? "[]", isPublic = setting?.IsPublic ?? false, updatedAt = setting?.UpdatedAt });
+});
+adminGallery.MapPut("/", async (SaveGalleryRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
+{
+    if (string.IsNullOrWhiteSpace(request.ItemsJson) || request.ItemsJson.Length > 100000 || !IsJson(request.ItemsJson))
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Provide a valid gallery JSON array (maximum 100 KB)."] });
+    try
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(request.ItemsJson);
+        if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Gallery content must be a JSON array."] });
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["itemsJson"] = ["Provide valid JSON."] });
+    }
+    var setting = await db.WebsiteSettings.SingleOrDefaultAsync(x => x.Key == "gallery.items");
+    if (setting is null)
+    {
+        setting = new WebsiteSetting { Key = "gallery.items", ValueJson = request.ItemsJson, IsPublic = request.IsPublic };
+        db.WebsiteSettings.Add(setting);
+    }
+    else
+    {
+        setting.ValueJson = request.ItemsJson;
+        setting.IsPublic = request.IsPublic;
+        setting.UpdatedAt = DateTimeOffset.UtcNow;
+    }
+    AddAudit(db, principal, "gallery.updated", "gallery", "gallery.items", new { setting.IsPublic });
+    await db.SaveChangesAsync();
+    return Results.Ok(new { setting.Key, setting.IsPublic, setting.UpdatedAt });
+});
+
 var adminSettings = app.MapGroup("/api/v1/admin/settings").RequireAuthorization(Permissions.ManageSettings).WithTags("Website settings");
 adminSettings.MapGet("/", async (SmpDbContext db) => Results.Ok(await db.WebsiteSettings.AsNoTracking().OrderBy(x => x.Key).Select(x => new { x.Key, x.ValueJson, x.IsPublic, x.UpdatedAt }).ToListAsync()));
 adminSettings.MapPut("/{key}", async (string key, SaveWebsiteSettingRequest request, SmpDbContext db, ClaimsPrincipal principal) =>
@@ -579,10 +616,10 @@ public sealed class RolePermission { public required string Role {get;set;} publ
 public sealed class WebsiteSetting { public required string Key {get;set;} public required string ValueJson {get;set;} public bool IsPublic {get;set;} public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; }
 public static class Permissions
 {
-    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ViewContent="view_content_management", ManageSettings="manage_website_settings", ViewAuditLogs="view_audit_logs";
-    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ViewContent,ManageSettings,ViewAuditLogs];
+    public const string ManageUsers="manage_users", ManageRoles="manage_roles", ManageCategories="manage_service_categories", ManageServices="manage_services", ManageEnquiries="manage_enquiries", ManageGallery="manage_gallery", ViewContent="view_content_management", ManageSettings="manage_website_settings", ViewAuditLogs="view_audit_logs";
+    public static readonly string[] All=[ManageUsers,ManageRoles,ManageCategories,ManageServices,ManageEnquiries,ManageGallery,ViewContent,ManageSettings,ViewAuditLogs];
     public static readonly string[] Roles=["super_admin","admin","content_editor"];
-    public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ViewContent,ViewAuditLogs], "content_editor"=>[ViewContent], _=>[] };
+    public static IReadOnlyCollection<string> ForRole(string role)=>role switch { "super_admin"=>All, "admin"=>[ManageCategories,ManageServices,ManageEnquiries,ManageGallery,ViewContent,ViewAuditLogs], "content_editor"=>[ViewContent], _=>[] };
     public static bool IsKnownRole(string role)=>role is "super_admin" or "admin" or "content_editor";
 }
 public sealed record LoginRequest(string Email,string Password);
@@ -597,3 +634,4 @@ public sealed record SetUserRoleRequest(string Role);
 public sealed record UpdateRolePermissionsRequest(string[] Permissions);
 public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
 public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
+public sealed record SaveGalleryRequest(string ItemsJson, bool IsPublic);
