@@ -472,6 +472,7 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
     public DbSet<AdminUser> AdminUsers => Set<AdminUser>(); public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
     public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>(); public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
+    public DbSet<AuthSession> AuthSessions => Set<AuthSession>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         var u = b.Entity<AdminUser>(); u.ToTable("admin_users"); u.HasKey(x => x.Id); u.HasIndex(x => x.Email).IsUnique();
@@ -512,12 +513,45 @@ public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbCon
         ws.Property(x => x.Key).HasColumnName("key").HasMaxLength(80); ws.Property(x => x.ValueJson).HasColumnName("value_json").HasColumnType("jsonb");
         ws.Property(x => x.IsPublic).HasColumnName("is_public"); ws.Property(x => x.UpdatedAt).HasColumnName("updated_at");
 
+        var sess = b.Entity<AuthSession>(); sess.ToTable("auth_sessions"); sess.HasKey(x => x.Id);
+        sess.HasIndex(x => x.RefreshTokenHash).IsUnique();
+        sess.HasIndex(x => new { x.UserId, x.ExpiresAt }).HasDatabaseName("ix_auth_sessions_user_active");
+        sess.HasIndex(x => x.FamilyId).HasDatabaseName("ix_auth_sessions_family");
+        sess.HasIndex(x => x.ExpiresAt).HasDatabaseName("ix_auth_sessions_expiry");
+        sess.Property(x => x.Id).HasColumnName("id");
+        sess.Property(x => x.UserId).HasColumnName("user_id");
+        sess.Property(x => x.FamilyId).HasColumnName("family_id");
+        sess.Property(x => x.RefreshTokenHash).HasColumnName("refresh_token_hash").HasMaxLength(64).IsFixedLength();
+        sess.Property(x => x.CreatedAt).HasColumnName("created_at");
+        sess.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+        sess.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+        sess.Property(x => x.ReplacedBySessionId).HasColumnName("replaced_by_session_id");
+        sess.Property(x => x.RevokeReason).HasColumnName("revoke_reason").HasMaxLength(80);
+        sess.Property(x => x.CreatedIp).HasColumnName("created_ip").HasMaxLength(45);
+        sess.Property(x => x.UserAgent).HasColumnName("user_agent").HasMaxLength(512);
+        sess.HasOne<AdminUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        sess.HasOne<AuthSession>().WithMany().HasForeignKey(x => x.ReplacedBySessionId).OnDelete(DeleteBehavior.SetNull);
+
         var a = b.Entity<AuditLog>(); a.ToTable("audit_logs"); a.HasKey(x => x.Id); a.HasIndex(x => x.CreatedAt);
         a.Property(x => x.Id).HasColumnName("id"); a.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
         a.Property(x => x.Action).HasColumnName("action").HasMaxLength(100); a.Property(x => x.EntityType).HasColumnName("entity_type").HasMaxLength(100);
         a.Property(x => x.EntityId).HasColumnName("entity_id").HasMaxLength(100); a.Property(x => x.Details).HasColumnName("details").HasColumnType("jsonb");
         a.Property(x => x.CreatedAt).HasColumnName("created_at");
     }
+}
+public sealed class AuthSession
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid FamilyId { get; set; } = Guid.NewGuid();
+    public required string RefreshTokenHash { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public Guid? ReplacedBySessionId { get; set; }
+    public string? RevokeReason { get; set; }
+    public string? CreatedIp { get; set; }
+    public string? UserAgent { get; set; }
 }
 public sealed class AdminUser { public Guid Id {get;set;}=Guid.NewGuid(); public required string Email {get;set;} public required string FullName {get;set;} public required string PasswordHash {get;set;} public string Role {get;set;}="content_editor"; public bool IsActive {get;set;}=true; public DateTimeOffset CreatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset UpdatedAt {get;set;}=DateTimeOffset.UtcNow; public DateTimeOffset? LastLoginAt {get;set;} }
 public sealed class ServiceCategory { public Guid Id {get;set;}=Guid.NewGuid(); public required string Slug {get;set;} public required string NameEn {get;set;} public required string NameMl {get;set;} public required string SummaryEn {get;set;} public required string SummaryMl {get;set;} public bool IsPublished {get;set;}=true; public int SortOrder {get;set;} public List<ServiceOffering> Services {get;set;}=[]; }
