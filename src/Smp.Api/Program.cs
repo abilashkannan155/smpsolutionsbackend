@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
 using System.ComponentModel.DataAnnotations;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
@@ -25,6 +26,17 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         ValidateIssuerSigningKey = true, IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
         ValidateLifetime = true, ClockSkew = TimeSpan.FromSeconds(30), NameClaimType = "name", RoleClaimType = "role"
     };
+    o.Events = new JwtBearerEvents
+    {
+        OnTokenValidated = async context =>
+        {
+            var rawId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub);
+            if (!Guid.TryParse(rawId, out var userId)) { context.Fail("Invalid subject."); return; }
+            var db = context.HttpContext.RequestServices.GetRequiredService<SmpDbContext>();
+            var active = await db.AdminUsers.AsNoTracking().AnyAsync(x => x.Id == userId && x.IsActive);
+            if (!active) context.Fail("Account is inactive.");
+        }
+    };
 });
 builder.Services.AddAuthorization(o =>
 {
@@ -32,7 +44,16 @@ builder.Services.AddAuthorization(o =>
 });
 builder.Services.AddRateLimiter(o =>
 {
-    o.AddFixedWindowLimiter("public-enquiry", x => { x.PermitLimit = 8; x.Window = TimeSpan.FromMinutes(1); x.QueueLimit = 0; });
+    o.AddPolicy("public-enquiry", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 8,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
     o.RejectionStatusCode = 429;
 });
 builder.Services.AddCors(o => o.AddPolicy("website", p =>
@@ -112,7 +133,7 @@ adminEnquiries.MapGet("/", async (string? status, string? search, int? page, int
 {
     var q = db.Enquiries.AsNoTracking().AsQueryable();
     if (!string.IsNullOrWhiteSpace(status)) q = q.Where(x => x.Status == status);
-    if (!string.IsNullOrWhiteSpace(search)) { var term = search.Trim(); q = q.Where(x => x.Name.Contains(term) || x.Phone.Contains(term) || (x.Email != null && x.Email.Contains(term)); }
+    if (!string.IsNullOrWhiteSpace(search)) { var term = search.Trim(); q = q.Where(x => x.Name.Contains(term) || x.Phone.Contains(term) || (x.Email != null && x.Email.Contains(term))); }
     var p = Math.Max(1, page ?? 1); var size = Math.Clamp(pageSize ?? 25, 1, 100); var total = await q.CountAsync();
     var rows = await q.OrderByDescending(x => x.CreatedAt).Skip((p - 1) * size).Take(size)
         .Join(db.ServiceCategories.AsNoTracking(), e => e.CategoryId, c => c.Id, (e,c) => new { e.Id, e.Name, e.Email, e.Phone, categorySlug = c.Slug, categoryName = c.NameEn, e.ServiceId, e.PreferredContactMethod, e.Message, e.Status, e.ConsentAt, e.CreatedAt, e.UpdatedAt, e.InternalNotes }).ToListAsync();
@@ -138,7 +159,7 @@ adminUsers.MapGet("/", async (string? search, SmpDbContext db) =>
 adminUsers.MapPost("/", async (CreateAdminUserRequest request, SmpDbContext db, PasswordHasher<AdminUser> hasher, ClaimsPrincipal principal) =>
 {
     var name = request.FullName?.Trim() ?? ""; var email = request.Email?.Trim().ToLowerInvariant() ?? "";
-    if (name.Length is < 2 or > 120 || !new EmailAddressAttribute().IsValid(email) || request.Password.Length < 12 || !Permissions.IsKnownRole(request.Role))
+    if (name.Length is < 2 or > 120 || !new EmailAddressAttribute().IsValid(email) || string.IsNullOrEmpty(request.Password) || request.Password.Length < 12 || !Permissions.IsKnownRole(request.Role))
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = ["Name, email, role or password does not meet policy; passwords must be at least 12 characters."] });
     if (request.Role == "super_admin" && !principal.HasClaim("permission", Permissions.ManageRoles)) return Results.Forbid();
     if (await db.AdminUsers.AnyAsync(x => x.Email == email)) return Results.Conflict(new { error = "Email already exists." });
