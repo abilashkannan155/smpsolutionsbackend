@@ -201,6 +201,14 @@ adminUsers.MapPatch("/{id:guid}/status", async (Guid id, SetUserStatusRequest re
     if (user.Role == "super_admin" && !request.IsActive && await db.AdminUsers.CountAsync(x => x.Role == "super_admin" && x.IsActive) <= 1)
         return Results.Conflict(new { error = "At least one active Super Admin must remain." });
     user.IsActive = request.IsActive; user.UpdatedAt = DateTimeOffset.UtcNow;
+    if (!request.IsActive)
+    {
+        var revokedAt = DateTimeOffset.UtcNow;
+        await db.AuthSessions.Where(x => x.UserId == id && x.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.RevokedAt, revokedAt)
+                .SetProperty(x => x.RevokeReason, "account_deactivated"));
+    }
     db.AuditLogs.Add(new AuditLog { ActorUserId = actor, Action = "admin_user.status_changed", EntityType = "admin_user", EntityId = id.ToString(), Details = System.Text.Json.JsonSerializer.Serialize(new { user.IsActive }) });
     await db.SaveChangesAsync(); return Results.Ok(new { user.Id, status = user.IsActive ? "active" : "inactive" });
 });
