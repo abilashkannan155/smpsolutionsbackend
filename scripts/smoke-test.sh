@@ -14,7 +14,7 @@ export BootstrapAdmin__Password="Ci-Only-Strong-Password-123!"
 
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/001_initial.sql
 
-dotnet run --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
+dotnet run --configuration Release --project src/Smp.Api/Smp.Api.csproj --no-build > /tmp/smp-api.log 2>&1 &
 api_pid=$!
 cleanup() { kill "$api_pid" 2>/dev/null || true; }
 trap cleanup EXIT
