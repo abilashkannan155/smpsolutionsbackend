@@ -5,22 +5,35 @@ ASP.NET Core 10 API with PostgreSQL persistence for SMP Solutions & Retreats.
 ## Implemented API
 
 - JWT admin sign-in and current-user profile.
-- Role/permission policies for `super_admin`, `admin`, and `content_editor`.
-- Public bilingual service-category catalogue.
-- Public enquiry submission, server-side validation, consent timestamp and rate limiting.
-- Protected, paginated enquiry search and status workflow with internal notes.
-- Protected admin user listing, creation, and activation/deactivation.
-- Audit events for enquiry and admin-account mutations.
-- PostgreSQL schema, Dockerfile, Compose, and .NET 10 GitHub Actions build.
+- Database-backed role and permission policies for `super_admin`, `admin`, and `content_editor`.
+- Public bilingual service-category and service catalogue.
+- Public enquiry submission with server-side validation, consent timestamp and per-IP rate limiting.
+- Protected, paginated enquiry search and status/internal-note workflow.
+- Admin user listing, creation, role assignment and activation/deactivation.
+- Category and service CRUD operations.
+- Role listing and permission assignment.
+- Content-page editing and public published-page retrieval.
+- Website settings management and public settings retrieval.
+- Audit-log browsing and mutation audit events.
+- PostgreSQL SQL schema, Dockerfile, Compose, environment template, and .NET 10 GitHub Actions workflow.
 
 ## Run locally
 
-1. Start PostgreSQL and apply `database/001_initial.sql`.
-2. Configure environment variables (PowerShell example):
+1. Start PostgreSQL.
+2. Apply the SQL files in numerical order:
+
+```bash
+psql "$DATABASE_URL" -f database/001_initial.sql
+psql "$DATABASE_URL" -f database/002_content_and_settings.sql
+psql "$DATABASE_URL" -f database/003_role_permissions.sql
+```
+
+3. Configure environment variables (PowerShell example):
 
 ```powershell
 $env:ConnectionStrings__SmpDatabase="Host=localhost;Database=smp;Username=smp_app;Password=<password>"
-$env:Jwt__Issuer="smp-api"; $env:Jwt__Audience="smp-website"
+$env:Jwt__Issuer="smp-api"
+$env:Jwt__Audience="smp-website"
 $env:Jwt__SigningKey="<random-secret-at-least-32-bytes>"
 $env:Cors__AllowedOrigins__0="http://localhost:3000"
 $env:BootstrapAdmin__Email="admin@example.test"
@@ -37,20 +50,37 @@ For containers, copy `.env.example` to `.env`, set unique values, then run `dock
 
 | Method | Route | Access |
 |---|---|---|
+| GET | `/health/live` | Public |
+| GET | `/health/ready` | Public, database readiness |
 | POST | `/api/v1/auth/login` | Public |
 | GET | `/api/v1/auth/me` | Bearer token |
 | GET | `/api/v1/catalog/categories` | Public |
 | POST | `/api/v1/enquiries` | Public, rate-limited |
 | GET/PATCH | `/api/v1/admin/enquiries` | `manage_enquiries` |
-| GET/POST | `/api/v1/admin/users` | `manage_users` |
-| GET | `/health/live` | Public |
-| GET | `/health/ready` | Database readiness |
+| GET/POST/PATCH | `/api/v1/admin/users` | `manage_users` |
+| GET/POST/PUT/DELETE | `/api/v1/admin/categories` | `manage_service_categories` |
+| GET/POST/PUT/DELETE | `/api/v1/admin/services` | `manage_services` |
+| GET | `/api/v1/admin/roles` | `manage_roles` |
+| PUT | `/api/v1/admin/roles/{role}/permissions` | `manage_roles` |
+| PATCH | `/api/v1/admin/users/{id}/role` | `manage_roles` |
+| GET | `/api/v1/admin/audit-logs` | `view_audit_logs` |
+| GET/PUT | `/api/v1/admin/content/pages` | `view_content_management` |
+| GET | `/api/v1/content/pages/{slug}` | Public, published pages only |
+| GET | `/api/v1/admin/settings` | `manage_website_settings` |
+| PUT | `/api/v1/admin/settings/{key}` | `manage_website_settings` |
+| GET | `/api/v1/settings/public` | Public |
 
-## Verification\n\nGitHub Actions restores and builds the .NET 10 API, then runs `scripts/smoke-test.sh` against a disposable PostgreSQL 17 service. The smoke test applies the SQL schema and exercises readiness, the seeded 10-category catalogue, admin sign-in/profile, enquiry submission, protected enquiry listing/status update, and anonymous access denial.\n\n## Remaining integration/release gates
+## Verification
 
-- Import all individual bilingual service offerings from the frontend catalogue; only the category seed data is included here.
-- Connect the frontend enquiry form to `POST /api/v1/enquiries`; the current website still prepares a `mailto:` draft.
-- Complete service/category editing and role-change endpoints, profile editing, gallery/media storage, page/content editing, settings management and audit-log browsing.
+GitHub Actions restores and builds the .NET 10 API and runs the smoke test against a disposable PostgreSQL service. The smoke test exercises readiness, catalogue data, admin sign-in/profile, enquiry submission, protected enquiry listing/status update, and anonymous access denial. Consult the latest workflow run for the authoritative result.
+
+## Remaining integration and release gates
+
+- Connect the public enquiry form to `POST /api/v1/enquiries`; the current frontend still prepares a `mailto:` draft.
+- Connect the frontend admin user, role, category, service, content, settings and audit screens to the authenticated API. The current admin UI remains preview-only and is not a server-enforced administration interface.
+- Add a profile-editing endpoint and gallery/media storage if those capabilities remain in the approved product scope.
 - Add transactional email delivery/outbox; no SMTP credentials or email delivery worker are configured here.
-- Add PostgreSQL integration tests, schema migration/versioning, security tests and staging end-to-end tests before production.
-- Restrict CORS, enforce HTTPS at ingress and keep secrets in a secret manager.
+- Add formal PostgreSQL migration/versioning, broader integration/security tests and paired staging end-to-end acceptance before production.
+- Restrict CORS to the deployed frontend origins, enforce HTTPS at ingress and keep secrets in a secret manager.
+
+No production deployment or production credential setup is included.
