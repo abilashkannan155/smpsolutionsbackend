@@ -106,6 +106,12 @@ roles_after="$(request GET http://127.0.0.1:5080/api/v1/admin/roles/ "" "$token"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "role permissions persisted"
 test "$(printf '%s' "$roles_after" | jq '[.[] | select(.role == "content_editor")][0].permissions | length')" -eq 2
 
+forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
+expect_status 400 "$(cat /tmp/smp-last-http-code)" "restricted role permission denial"
+
+empty_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":[]}' "$token")"
+expect_status 400 "$(cat /tmp/smp-last-http-code)" "empty role permission denial"
+
 
 category_list="$(request GET http://127.0.0.1:5080/api/v1/admin/categories/ "" "$token")"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin category list"
