@@ -320,7 +320,8 @@ await BootstrapAsync(app);
 app.Run();
 
 
-static bool ValidText(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;\nstatic bool IsJson(string value) { try { using var _ = System.Text.Json.JsonDocument.Parse(value); return true; } catch (System.Text.Json.JsonException) { return false; } }
+static bool ValidText(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
+static bool IsJson(string value) { try { using var _ = System.Text.Json.JsonDocument.Parse(value); return true; } catch (System.Text.Json.JsonException) { return false; } }
 static void AddAudit(SmpDbContext db, ClaimsPrincipal principal, string action, string entityType, string entityId, object details) =>
     db.AuditLogs.Add(new AuditLog { ActorUserId = ActorId(principal), Action = action, EntityType = entityType, EntityId = entityId, Details = System.Text.Json.JsonSerializer.Serialize(details) });
 
@@ -426,7 +427,8 @@ static async Task SeedCatalogAsync(SmpDbContext db)
 public sealed class SmpDbContext(DbContextOptions<SmpDbContext> options) : DbContext(options)
 {
     public DbSet<AdminUser> AdminUsers => Set<AdminUser>(); public DbSet<ServiceCategory> ServiceCategories => Set<ServiceCategory>();
-    public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();\n    public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>();
+    public DbSet<ServiceOffering> ServiceOfferings => Set<ServiceOffering>(); public DbSet<Enquiry> Enquiries => Set<Enquiry>(); public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<ContentPage> ContentPages => Set<ContentPage>(); public DbSet<WebsiteSetting> WebsiteSettings => Set<WebsiteSetting>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         var u = b.Entity<AdminUser>(); u.ToTable("admin_users"); u.HasKey(x => x.Id); u.HasIndex(x => x.Email).IsUnique();
@@ -496,4 +498,6 @@ public sealed record UpdateEnquiryRequest(string Status,string? InternalNotes);
 
 public sealed record SaveCategoryRequest(string Slug, string NameEn, string NameMl, string SummaryEn, string SummaryMl, bool IsPublished, int SortOrder);
 public sealed record SaveServiceRequest(string CategoryId, string Slug, string NameEn, string NameMl, bool IsPublished, int SortOrder);
-public sealed record SetUserRoleRequest(string Role);\npublic sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);\npublic sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
+public sealed record SetUserRoleRequest(string Role);
+public sealed record SaveContentPageRequest(string Title, string ContentJson, bool IsPublished);
+public sealed record SaveWebsiteSettingRequest(string ValueJson, bool IsPublic);
