@@ -164,18 +164,7 @@ expect_status 200 "$(cat /tmp/smp-last-http-code)" "content editor deactivation"
 request GET http://127.0.0.1:5080/api/v1/auth/me "" "$editor_new_token" >/dev/null
 expect_status 401 "$(cat /tmp/smp-last-http-code)" "inactive account token invalidation"
 
-# Password change must revoke refresh sessions and invalidate already-issued access tokens.
-new_password="${BootstrapAdmin__Password}-Changed-456A"
-password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
-request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
-expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
-new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
-new_token="$(printf '%s' "$new_login" | jq -r '.accessToken')"
-test -n "$new_token"
-request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
-expect_status 200 "$(cat /tmp/smp-last-http-code)" "new access token accepted after password change"
+
 
 
 forbidden_role="$(request PUT http://127.0.0.1:5080/api/v1/admin/roles/content_editor/permissions '{"permissions":["manage_roles"]}' "$token")"
@@ -221,3 +210,32 @@ expect_status 200 "$(cat /tmp/smp-last-http-code)" "website setting save"
 public_settings="$(request GET http://127.0.0.1:5080/api/v1/settings/public)"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "public settings"
 test "$(printf '%s' "$public_settings" | jq '[.[] | select(.key == "site.brand")] | length')" -eq 1
+
+# Gallery metadata CRUD and publication boundary.
+gallery_payload='[{"id":"ci-gallery-1","title":"CI Gallery Image","imageUrl":"https://images.example.test/smp-ci.jpg","altText":"A sample SMP retreat image","caption":"CI gallery item","sortOrder":1}]'
+gallery_saved="$(request PUT http://127.0.0.1:5080/api/v1/admin/gallery/ "{\"itemsJson\":$(printf '%s' "$gallery_payload" | jq -Rs .),\"isPublic\":true}" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "gallery save"
+gallery_admin="$(request GET http://127.0.0.1:5080/api/v1/admin/gallery/ "" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "admin gallery read"
+test "$(printf '%s' "$gallery_admin" | jq -r '.itemsJson | fromjson | length')" -eq 1
+gallery_public="$(request GET http://127.0.0.1:5080/api/v1/gallery)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "public gallery read"
+test "$(printf '%s' "$gallery_public" | jq -r '.itemsJson | fromjson | length')" -eq 1
+request PUT http://127.0.0.1:5080/api/v1/admin/gallery/ '{"itemsJson":"[]","isPublic":false}' "$token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "gallery unpublish"
+gallery_private="$(request GET http://127.0.0.1:5080/api/v1/gallery)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "private gallery public endpoint"
+test "$(printf '%s' "$gallery_private" | jq -r '.itemsJson | fromjson | length')" -eq 0
+
+# Password change must revoke refresh sessions and invalidate already-issued access tokens.
+new_password="${BootstrapAdmin__Password}-Changed-456A"
+password_change="$(request POST http://127.0.0.1:5080/api/v1/auth/change-password "{\"currentPassword\":\"$BootstrapAdmin__Password\",\"newPassword\":\"$new_password\"}" "$token")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "authenticated password change"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$token" >/dev/null
+expect_status 401 "$(cat /tmp/smp-last-http-code)" "old access token rejected after password change"
+new_login="$(request POST http://127.0.0.1:5080/api/v1/auth/login "{\"email\":\"$BootstrapAdmin__Email\",\"password\":\"$new_password\"}")"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "login with changed password"
+new_token="$(printf '%s' "$new_login" | jq -r '.accessToken')"
+test -n "$new_token"
+request GET http://127.0.0.1:5080/api/v1/auth/me "" "$new_token" >/dev/null
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "new access token accepted after password change"
