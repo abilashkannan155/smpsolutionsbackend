@@ -24,7 +24,8 @@ VALUES (
     "call": "Call us",
     "whatsapp": "Message on WhatsApp",
     "email": "Email us",
-    "scroll": "Scroll to discover",\n    "headerCta": "Let’s talk"
+    "scroll": "Scroll to discover",
+    "headerCta": "Let’s talk"
   },
   "sections": [
     {
