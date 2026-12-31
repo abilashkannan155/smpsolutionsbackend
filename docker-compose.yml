@@ -13,6 +13,7 @@ services:
       - ./database/004_auth_sessions.sql:/docker-entrypoint-initdb.d/004_auth_sessions.sql:ro
       - ./database/005_gallery_permission.sql:/docker-entrypoint-initdb.d/005_gallery_permission.sql:ro
       - ./database/006_password_version.sql:/docker-entrypoint-initdb.d/006_password_version.sql:ro
+      - ./database/007_homepage_cms.sql:/docker-entrypoint-initdb.d/007_homepage_cms.sql:ro
     healthcheck:
       test: ["CMD-SHELL","pg_isready -U smp_app -d smp"]
       interval: 5s
