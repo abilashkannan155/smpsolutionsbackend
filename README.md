@@ -13,7 +13,7 @@ ASP.NET Core 10 API with PostgreSQL persistence for the SMP Solutions & Retreats
 - Public bilingual service catalogue.
 - Public enquiry submission with server-side validation, consent timestamp and per-IP rate limiting.
 - Protected enquiry search, status and internal-note workflow.
-- Website page editing and public retrieval of published pages.
+- Website page editing and public retrieval of published pages, including the fully CMS-driven homepage document and section configuration.
 - Website settings with public/private visibility.
 - Gallery metadata management and public/private publication. The gallery currently stores HTTPS image references and metadata; it does not accept binary file uploads or provide media storage.
 - Translation settings management.
@@ -50,6 +50,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/003_role_permissions.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/004_auth_sessions.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/005_gallery_permission.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/006_password_version.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f database/007_homepage_cms.sql
 ```
 
 3. Configure the required variables and run:
@@ -70,7 +71,7 @@ docker compose up --build -d
 docker compose logs -f api
 ```
 
-Compose mounts migrations `001` through `006` into PostgreSQL's initialization directory. PostgreSQL runs those scripts only when the data directory is first initialized. **For an existing persistent volume, adding a new mount does not apply a migration**; apply the new SQL file manually in order against that database. Back up the database before applying production schema changes.
+Compose mounts migrations `001` through `007` into PostgreSQL's initialization directory. PostgreSQL runs those scripts only when the data directory is first initialized. **For an existing persistent volume, adding a new mount does not apply a migration**; apply the new SQL file manually in order against that database. Back up the database before applying production schema changes.
 
 ## Important routes
 
@@ -94,7 +95,7 @@ Compose mounts migrations `001` through `006` into PostgreSQL's initialization d
 | GET | `/api/v1/gallery` | Public items only |
 | GET/PUT | `/api/v1/admin/translations` | `view_content_management` |
 | GET/PUT | `/api/v1/admin/content/pages` | `view_content_management` |
-| GET | `/api/v1/content/pages/{slug}` | Public, published pages only |
+| GET | `/api/v1/content/pages/{slug}` | Public, published pages only; `/homepage` supplies the homepage document |
 | GET/PUT | `/api/v1/admin/settings` | `manage_website_settings` |
 | GET | `/api/v1/settings/public` | Public settings only |
 | GET | `/api/v1/admin/audit-logs` | `view_audit_logs` |
