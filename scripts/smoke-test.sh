@@ -19,6 +19,7 @@ psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_S
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/004_auth_sessions.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/005_gallery_permission.sql
 psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/006_password_version.sql
+psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -v ON_ERROR_STOP=1 -f database/007_homepage_cms.sql
 
 # Verify the additive session schema is installed and indexed before API tests.
 session_table_count="$(psql "postgresql://smp_test:smp_test_pass@127.0.0.1:5432/smp_test" -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'auth_sessions';")"
@@ -72,6 +73,12 @@ if [[ "${code:-}" != "200" ]]; then
   cat /tmp/smp-api.log
   exit 1
 fi
+
+homepage="$(request GET http://127.0.0.1:5080/api/v1/content/pages/homepage)"
+expect_status 200 "$(cat /tmp/smp-last-http-code)" "published homepage CMS document"
+test "$(printf '%s' "$homepage" | jq -r '.slug')" = "homepage"
+test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .sections | length')" -eq 8
+test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .sections | map(select(.visible == true)) | length')" -eq 8
 
 catalogue="$(request GET http://127.0.0.1:5080/api/v1/catalog/categories)"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "catalogue"
