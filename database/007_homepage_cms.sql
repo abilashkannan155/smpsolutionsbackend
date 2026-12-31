@@ -10,7 +10,7 @@ VALUES (
   "brand": {
     "name": "SMP Solutions & Retreats",
     "tagline": "All Services at One Place.",
-    "contactPerson": "Mr. SAJU M P",
+    "contactPerson": "Mr. SAJU M P",\n    "logoUrl": "/smp-brand.svg",\n    "footerDescription": "SMP Solutions & Retreats brings together multiple services designed to make everyday requirements, business needs and travel experiences easier to manage.",
     "phones": ["9847158598", "9847258598"],
     "emails": ["smpsolutions4all@gmail.com", "smpretreats4you@gmail.com"]
   },
@@ -22,7 +22,7 @@ VALUES (
     "call": "Call us",
     "whatsapp": "Message on WhatsApp",
     "email": "Email us",
-    "scroll": "Scroll to discover"
+    "scroll": "Scroll to discover",\n    "headerCta": "Let’s talk"
   },
   "sections": [
     {
