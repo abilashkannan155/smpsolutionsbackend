@@ -27,6 +27,13 @@ VALUES (
     "scroll": "Scroll to discover",
     "headerCta": "Let’s talk"
   },
+  "navigation": [
+    {"label":{"en":"Home","ml":"ഹോം"},"href":"/","visible":true,"order":10},
+    {"label":{"en":"About","ml":"ഞങ്ങളെക്കുറിച്ച്"},"href":"/about","visible":true,"order":20},
+    {"label":{"en":"Services","ml":"സേവനങ്ങൾ"},"href":"/services","visible":true,"order":30},
+    {"label":{"en":"Gallery","ml":"ഗാലറി"},"href":"/gallery","visible":true,"order":40},
+    {"label":{"en":"Contact","ml":"ബന്ധപ്പെടുക"},"href":"/contact","visible":true,"order":50}
+  ],
   "sections": [
     {
       "id": "top",
