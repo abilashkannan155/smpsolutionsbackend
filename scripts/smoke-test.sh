@@ -79,6 +79,9 @@ expect_status 200 "$(cat /tmp/smp-last-http-code)" "published homepage CMS docum
 test "$(printf '%s' "$homepage" | jq -r '.slug')" = "homepage"
 test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .sections | length')" -eq 8
 test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .sections | map(select(.visible == true)) | length')" -eq 8
+test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .navigation | length')" -eq 5
+test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .brand.logoUrl')" = "/smp-brand.svg"
+test "$(printf '%s' "$homepage" | jq -r '.contentJson | fromjson | .labels.footerServices')" = "Services"
 
 catalogue="$(request GET http://127.0.0.1:5080/api/v1/catalog/categories)"
 expect_status 200 "$(cat /tmp/smp-last-http-code)" "catalogue"
