@@ -25,7 +25,13 @@ VALUES (
     "whatsapp": "Message on WhatsApp",
     "email": "Email us",
     "scroll": "Scroll to discover",
-    "headerCta": "Let’s talk"
+    "headerCta": "Let’s talk",
+    "footerExplore": "Explore",
+    "footerContact": "Get in touch",
+    "footerRights": "All rights reserved.",
+    "footerPrivacy": "Privacy",
+    "footerTerms": "Terms",
+    "viewAll": "View all"
   },
   "navigation": [
     {"label":{"en":"Home","ml":"ഹോം"},"href":"/","visible":true,"order":10},
