@@ -31,7 +31,14 @@ VALUES (
     "footerRights": "All rights reserved.",
     "footerPrivacy": "Privacy",
     "footerTerms": "Terms",
-    "viewAll": "View all"
+    "viewAll": "View all",
+    "footerServices": "Services",
+    "navigationLabel": "Primary navigation",
+    "skipNavigation": "Skip to content",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu",
+    "openContact": "Open contact options",
+    "closeContact": "Close contact options"
   },
   "navigation": [
     {"label":{"en":"Home","ml":"ഹോം"},"href":"/","visible":true,"order":10},
